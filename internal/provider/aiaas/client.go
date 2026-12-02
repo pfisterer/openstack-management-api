@@ -95,9 +95,9 @@ type Client struct {
 	http  *http.Client
 }
 
-// NewClient is a client with the time limit timeout per call, on golib's retrying transport: a name that does not resolve is tried again for any call, a connection that broke before the answer for a GET (three attempts, 1 s and 2 s apart, within timeout).
+// NewClient is a client with the time limit timeout per call.
 func NewClient(baseURL, token string, timeout time.Duration) *Client {
-	return &Client{base: strings.TrimRight(baseURL, "/"), token: token, http: httpx.RetryingClient(timeout)}
+	return &Client{base: strings.TrimRight(baseURL, "/"), token: token, http: httpx.NewClient(timeout)}
 }
 
 // ErrNotFound is a project the AI service does not have.

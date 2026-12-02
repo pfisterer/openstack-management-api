@@ -27,8 +27,7 @@ type HttpRoleProvider struct {
 }
 
 func NewHttpRoleProvider(baseURL, apiToken string, timeoutSeconds int, log *zap.SugaredLogger) (*HttpRoleProvider, error) {
-	// golib's retrying transport: a name that does not resolve is tried again, and a GET whose connection broke before the answer (three attempts, 1 s and 2 s apart, within the timeout).
-	httpClient := httpx.RetryingClient(time.Duration(timeoutSeconds) * time.Second)
+	httpClient := httpx.NewClient(time.Duration(timeoutSeconds) * time.Second)
 
 	authEditor := func(ctx context.Context, req *http.Request) error {
 		req.Header.Set("Authorization", "Bearer "+apiToken)

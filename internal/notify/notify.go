@@ -93,7 +93,7 @@ func New(ctx context.Context, url, token string, log *zap.SugaredLogger) Notifie
 	if url == "" {
 		return Nop{}
 	}
-	c := &Client{url: url, token: token, http: httpx.RetryingClient(10 * time.Second), queue: make(chan Event, queueSize), log: log, attempts: 5, backoff: 2 * time.Second}
+	c := &Client{url: url, token: token, http: httpx.NewClient(10 * time.Second), queue: make(chan Event, queueSize), log: log, attempts: 5, backoff: 2 * time.Second}
 	c.wg.Add(1)
 	go c.run(ctx)
 	return c

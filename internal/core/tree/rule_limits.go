@@ -36,7 +36,7 @@ func (s *Service) checkAvailabilityWithdrawal(ctx context.Context, node model.No
 		return nil
 	}
 
-	holders, err := s.descendantsHolding(ctx, node, withdrawn)
+	holders, err := s.descendantsHolding(ctx, node, withdrawn, func(l common.ProjectQuota, id string) bool { return l.Grants(id) })
 	if err != nil {
 		return err
 	}
@@ -48,9 +48,41 @@ func (s *Service) checkAvailabilityWithdrawal(ctx context.Context, node model.No
 	return nil
 }
 
+// checkRateLowering refuses to lower a budget's rate below what a budget or
+// project under it already has: the counterpart of "new limit is below current
+// active usage" for caps per project, which never sum and so have no usage.
+func (s *Service) checkRateLowering(ctx context.Context, node model.Node, newLimit common.ProjectQuota) error {
+	var lowered []string
+	for _, id := range s.rateIDs() {
+		next := newLimit[id]
+		if next == common.UnlimitedQuota {
+			continue
+		}
+		if cur := node.Limit[id]; cur == common.UnlimitedQuota || next < cur {
+			lowered = append(lowered, id)
+		}
+	}
+	if len(lowered) == 0 {
+		return nil
+	}
+	holders, err := s.descendantsHolding(ctx, node, lowered, func(l common.ProjectQuota, id string) bool {
+		return l[id] == common.UnlimitedQuota || l[id] > newLimit[id]
+	})
+	if err != nil {
+		return err
+	}
+	for _, id := range lowered {
+		if names := holders[id]; len(names) > 0 {
+			return invalid("Das neue Limit für %q (%d je Projekt) liegt unter dem, was %d Budgets oder Projekte darunter haben (z. B. %s).", "The new limit for %q (%d per project) is below what %d budgets or projects below have (e.g. %s).", id, newLimit[id], len(names), names[0])
+		}
+	}
+	return nil
+}
+
 // descendantsHolding reports, per resource id, the names of nodes in the subtree
-// that carry it. The node itself is excluded — it is the one being changed.
-func (s *Service) descendantsHolding(ctx context.Context, root model.Node, resourceIDs []string) (map[string][]string, error) {
+// whose limit holds it (holds: an availability granted, a rate above a new cap).
+// The node itself is excluded — it is the one being changed.
+func (s *Service) descendantsHolding(ctx context.Context, root model.Node, resourceIDs []string, holds func(limit common.ProjectQuota, id string) bool) (map[string][]string, error) {
 	parentMap, err := s.buildSubtreeParentMap(ctx, []model.Node{root})
 	if err != nil {
 		return nil, fmt.Errorf("walk subtree: %w", err)
@@ -72,11 +104,11 @@ func (s *Service) descendantsHolding(ctx context.Context, root model.Node, resou
 	}
 
 	// An allocation of the subtree holds it through its limit; a project that has it from an allocation elsewhere does not depend on this budget at all. Ended and rejected allocations hold nothing any more.
-	holds := func(n model.Node, id string) bool {
+	live := func(n model.Node, id string) bool {
 		if n.Kind == model.KindAllocation && (n.Status == model.StatusEnded || n.Status == model.StatusRejected) {
 			return false
 		}
-		return n.Limit.Grants(id)
+		return holds(n.Limit, id)
 	}
 	out := make(map[string][]string, len(resourceIDs))
 	for _, n := range append(budgets, leaves...) {
@@ -84,7 +116,7 @@ func (s *Service) descendantsHolding(ctx context.Context, root model.Node, resou
 			continue
 		}
 		for _, id := range resourceIDs {
-			if holds(n, id) {
+			if live(n, id) {
 				out[id] = append(out[id], nodeLabel(n))
 			}
 		}
@@ -118,6 +150,10 @@ func (s *Service) checkCapacity(ctx context.Context, ancestors []model.Node, add
 		// whose limit applies is in the chain too.
 		if ancestor.InheritsLimit {
 			continue
+		}
+		// A rate is held per allocation: the budget's value is the most one may have, whatever the others under it hold.
+		if id, ok := shortfall(addLimit, ancestor.Limit, s.rateIDs()); ok {
+			return invalid("Budget %q (%s) erlaubt für %s höchstens %d je Projekt, beantragt sind %d.", "Budget %q (%s) allows %s up to %d per project, %d are asked for.", ancestor.ID, ancestor.Name, id, ancestor.Limit[id], addLimit[id])
 		}
 		committed := subtreeUsage[ancestor.ID].Total(s.countIDs())
 		deduct(committed, subtractLimit, s.countIDs())
@@ -392,6 +428,9 @@ func (s *Service) checkBudgetLimit(ctx context.Context, n model.Node, chain []mo
 		return nil
 	}
 	if err := s.checkAvailabilityWithdrawal(ctx, n, limit); err != nil {
+		return err
+	}
+	if err := s.checkRateLowering(ctx, n, limit); err != nil {
 		return err
 	}
 	probe := n

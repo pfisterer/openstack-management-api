@@ -27,8 +27,9 @@ func validateSubBudgetRequests(a *model.AutoApprove, allowSubBudgetRequests *boo
 
 // autoApprovable reports whether budget's auto-approve policy grants a leaf of
 // owner going from subtractLimit (what it holds now; nil for a new leaf) to
-// addLimit: within the per-requester limit, if the policy has one, and within
-// the capacity of every budget up the chain.
+// addLimit: within the per-requester limit, if the policy has one (counts
+// summed over the person's projects, rates per project), and within the
+// capacity of every budget up the chain.
 func (s *Service) autoApprovable(ctx context.Context, budget *model.Node, owner string, addLimit, subtractLimit common.ProjectQuota) (bool, error) {
 	if budget == nil || budget.AutoApprove == nil || budget.Status != model.StatusApproved {
 		return false, nil
@@ -44,6 +45,10 @@ func (s *Service) autoApprovable(ctx context.Context, budget *model.Node, owner 
 			return false, nil
 		}
 		if _, short := shortfall(need, budget.AutoApprove.PerRequesterLimit, s.countIDs()); short {
+			return false, nil
+		}
+		// A rate is a person's limit per project, not a share summed over their projects.
+		if _, short := shortfall(addLimit, budget.AutoApprove.PerRequesterLimit, s.rateIDs()); short {
 			return false, nil
 		}
 	}

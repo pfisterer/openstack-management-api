@@ -259,12 +259,12 @@ func (c *Books) reserved(n model.Node, limit common.ProjectQuota) common.Project
 	return out
 }
 
-// quantities keeps the counted resources of a limit — availabilities say
-// nothing about consumption.
+// quantities keeps the counted resources of a limit — availabilities and rates
+// (caps per project) say nothing about consumption.
 func (c *Books) quantities(limit common.ProjectQuota) common.ProjectQuota {
 	out := common.ProjectQuota{}
 	for _, r := range c.catalog {
-		if r.IsBool() || r.Static {
+		if r.IsBool() || r.IsRate() || r.Static {
 			continue
 		}
 		if v := limit[r.ID]; v != 0 {

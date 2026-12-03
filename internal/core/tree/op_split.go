@@ -250,7 +250,7 @@ func (s *Service) maxProjectsReached(ctx context.Context, budget *model.Node, ow
 	return s.checkProjectsPerOwner(ctx, budget, strings.TrimPrefix(owner, "user:")) != nil
 }
 
-// autoGrantable is the largest part of want that budget's auto-approve policy grants owner now: per count, the least of what is wanted, what is left of the person's share (if the policy has one) and the room in every budget up the chain; every availability wanted that the budget holds. Empty where the budget grants nothing on its own.
+// autoGrantable is the largest part of want that budget's auto-approve policy grants owner now: per count, the least of what is wanted, what is left of the person's share (if the policy has one) and the room in every budget up the chain; per rate, the least of what is wanted, the person's limit and every budget's value; every availability wanted that the budget holds. Empty where the budget grants nothing on its own.
 func (s *Service) autoGrantable(ctx context.Context, budget *model.Node, chain []model.Node, owner string, want common.ProjectQuota) (common.ProjectQuota, error) {
 	if budget.AutoApprove == nil || budget.Status != model.StatusApproved {
 		return common.ProjectQuota{}, nil
@@ -275,8 +275,26 @@ func (s *Service) autoGrantable(ctx context.Context, budget *model.Node, chain [
 			}
 		}
 	}
+	// A rate is not taken from a pool: the least of the budgets' values and the person's limit, each per project.
+	for _, id := range s.rateIDs() {
+		for _, b := range chain {
+			if b.InheritsLimit || b.Limit[id] == common.UnlimitedQuota {
+				continue
+			}
+			if r, limited := room[id]; !limited || b.Limit[id] < r {
+				room[id] = b.Limit[id]
+			}
+		}
+		if !budget.AutoApprove.IsPool() {
+			if cap := budget.AutoApprove.PerRequesterLimit[id]; cap != common.UnlimitedQuota {
+				if r, limited := room[id]; !limited || cap < r {
+					room[id] = cap
+				}
+			}
+		}
+	}
 	g := common.ProjectQuota{}
-	for _, id := range s.countIDs() {
+	for _, id := range append(s.countIDs(), s.rateIDs()...) {
 		w := want[id]
 		if w <= 0 {
 			continue

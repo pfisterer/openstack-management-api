@@ -205,7 +205,7 @@ func (s *Service) now() time.Time { return s.clock() }
 func (s *Service) resources() []common.Resource { return s.catalog.Resources() }
 
 // countIDs are the resources that take part in arithmetic — summing across
-// siblings, capacity checks, usage roll-ups. Availabilities are absent. Read
+// siblings, capacity checks, usage roll-ups. Availabilities and rates are absent. Read
 // from the catalogue each time: GPU classes of the AI service join it while
 // the service runs. The name is the guard rail: a plain `resourceIDs` was what
 // let an availability slip into a sum, since nothing at the call site said
@@ -214,6 +214,18 @@ func (s *Service) countIDs() []string {
 	var out []string
 	for _, r := range s.resources() {
 		if r.IsCount() {
+			out = append(out, r.ID)
+		}
+	}
+	return out
+}
+
+// rateIDs are the caps per project (common.KindRate): never summed, each
+// allocation held to its budget's value and to a person's limit on its own.
+func (s *Service) rateIDs() []string {
+	var out []string
+	for _, r := range s.resources() {
+		if r.IsRate() {
 			out = append(out, r.ID)
 		}
 	}

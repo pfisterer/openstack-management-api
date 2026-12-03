@@ -148,8 +148,8 @@ func ValidateManagedResources(defs []ManagedResource) error {
 	}
 	for _, d := range defs {
 		// OpenStack quotas hold what runs at once; nothing there counts per window.
-		if d.Kind == common.KindWindow {
-			return fmt.Errorf("resource %q: OpenStack has no kind %q", d.ID, common.KindWindow)
+		if d.Kind == common.KindWindow || d.Kind == common.KindRate {
+			return fmt.Errorf("resource %q: OpenStack has no kind %q", d.ID, d.Kind)
 		}
 		if err := validateGrant(d); err != nil {
 			return err

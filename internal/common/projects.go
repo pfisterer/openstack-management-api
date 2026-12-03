@@ -34,6 +34,14 @@ const (
 	// against it is what was consumed in the current window, not what is held
 	// right now. Window names the window.
 	KindWindow = "window"
+
+	// KindRate is a cap per project: "60 requests per minute". It never sums
+	// across projects — ten projects with 60 requests per minute each do not
+	// use up a budget of 600 — so a budget's value is the most one allocation
+	// under it may have, as is a person's limit in an auto-approve policy. The
+	// allocations of one project add up like counts: two budgets with 30 each
+	// pay for 60 together.
+	KindRate = "rate"
 )
 
 // Windows are the windows a KindWindow resource may have: the calendar windows of golib calendar, counted in calendar days in Europe/Berlin as the AI service books its usage. The tree offers no "total" on purpose (decided 10.11.2026, aiaas-management-api docs/refactoring-audit.md decision 7): it grants amounts per window, never one for a project's whole term.
@@ -186,8 +194,13 @@ func (m Resource) IsBool() bool { return m.Kind == KindBool }
 // across siblings, capacity checks, usage roll-ups.
 //
 // An empty kind counts, which is what keeps a catalogue written before kinds
-// existed behaving exactly as it did.
+// existed behaving exactly as it did. A rate does not: it caps each project on
+// its own (IsRate).
 func (m Resource) IsCount() bool { return m.Kind == "" || m.Kind == KindCount || m.Kind == KindWindow }
+
+// IsRate reports whether this resource is a cap per project (KindRate): no sums
+// across projects, no capacity, a budget's value bounds each allocation.
+func (m Resource) IsRate() bool { return m.Kind == KindRate }
 
 // IsWindow reports whether this resource is an amount per time window.
 func (m Resource) IsWindow() bool { return m.Kind == KindWindow }
@@ -218,7 +231,7 @@ func ValidateResources(defs []Resource) error {
 		seen[d.ID] = struct{}{}
 
 		switch d.Kind {
-		case "", KindCount, KindBool:
+		case "", KindCount, KindBool, KindRate:
 			if d.Window != "" {
 				return fmt.Errorf("resource %q: only kind %q has a window", d.ID, KindWindow)
 			}

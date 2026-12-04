@@ -86,11 +86,11 @@ type Access struct {
 	CompileSeconds int `json:"compile_seconds"`
 	// AI is true when one of those budgets grants latex-ai at once as well, and always for a root admin. False without access.
 	AI bool `json:"ai"`
-	// StorageMB is how much the person may store, in MB: the most generous value of latex-storage-mb over those budgets, capped by each one's per-requester limit, read like CompileSeconds (a budget with a limit of its own that does not name it grants 0; unlimited (-1) counts as the catalogue's max, as it does for a root admin). It does not decide access: with access but no budget granting storage it is 0. 0 without access, and when the catalogue has no latex-storage-mb.
+	// StorageMB is how much the person may store, in MB: the most generous value of latex-storage-mb over those budgets, capped by each one's per-requester limit, read like CompileSeconds (a budget with a limit of its own that does not name it grants 0; unlimited (-1) counts as the catalogue's max, as it does for a root admin). It does not decide access. With access it is never 0, since the Overleaf side reads 0 as unlimited: when no budget grants storage (a budget that sets latex-compile-seconds but not latex-storage-mb, or 0) it is the catalogue's default of latex-storage-mb (1024; DefaultStorageMB when the catalogue names none or has no latex-storage-mb). 0 only without access.
 	StorageMB int `json:"storage_mb"`
 }
 
-// AccessOf is a person's Access. budgets are the auto-approve budgets naming the person as eligible requester (tree.Service.AutoApproveBudgetsFor: each with the limit that applies to it, inherited ones included, and its available_resources); only what they grant without a decision counts, the way the portal's "Meine Ressourcen" reads "Sofort". A budget offers a resource when it is in its available_resources with a value above 0 or unlimited (a budget with a limit of its own has 0 of what it does not name; at the root an unnamed one is the whole catalogue). A policy with a per-requester limit caps that offer: its value for the resource (unlimited leaves the offer as it is, missing is 0, nothing at once); a pool policy (no per-requester limit) grants the budget's offer. latex-storage-mb is read like latex-compile-seconds (the most generous value, capped the same way) but does not decide access. rootAdmin gets the catalogue's max (compile time and storage) and the AI: the root grants nothing at once, and root admins run the service. A withdrawn resource, or none in the catalogue, grants nothing.
+// AccessOf is a person's Access. budgets are the auto-approve budgets naming the person as eligible requester (tree.Service.AutoApproveBudgetsFor: each with the limit that applies to it, inherited ones included, and its available_resources); only what they grant without a decision counts, the way the portal's "Meine Ressourcen" reads "Sofort". A budget offers a resource when it is in its available_resources with a value above 0 or unlimited (a budget with a limit of its own has 0 of what it does not name; at the root an unnamed one is the whole catalogue). A policy with a per-requester limit caps that offer: its value for the resource (unlimited leaves the offer as it is, missing is 0, nothing at once); a pool policy (no per-requester limit) grants the budget's offer. latex-storage-mb is read like latex-compile-seconds (the most generous value, capped the same way) but does not decide access; with access and no storage granted it is the catalogue's default of latex-storage-mb, never 0 (0 is unlimited for the Overleaf side). rootAdmin gets the catalogue's max (compile time and storage; DefaultStorageMB without a latex-storage-mb in the catalogue) and the AI: the root grants nothing at once, and root admins run the service. A withdrawn resource, or none in the catalogue, grants nothing.
 func AccessOf(budgets []model.Node, resources []common.Resource, rootAdmin bool) Access {
 	compile, ok := resourceByID(resources, ResCompileSeconds)
 	if !ok {
@@ -99,9 +99,12 @@ func AccessOf(budgets []model.Node, resources []common.Resource, rootAdmin bool)
 	ceiling := ceilingOf(compile, DefaultCompileSeconds)
 	_, withAI := resourceByID(resources, ResAI)
 	storage, withStorage := resourceByID(resources, ResStorageMB)
-	storageCeiling := 0
+	storageCeiling, storageDefault := DefaultStorageMB, DefaultStorageMB
 	if withStorage {
 		storageCeiling = ceilingOf(storage, DefaultStorageMB)
+		if storage.Default > 0 {
+			storageDefault = min(storage.Default, storageCeiling)
+		}
 	}
 	if rootAdmin {
 		return Access{Access: true, CompileSeconds: ceiling, AI: withAI, StorageMB: storageCeiling}
@@ -130,6 +133,10 @@ func AccessOf(budgets []model.Node, resources []common.Resource, rootAdmin bool)
 				out.StorageMB = max(out.StorageMB, mb)
 			}
 		}
+	}
+	// The Overleaf side reads 0 as unlimited: with access, no budget granting storage means the catalogue's default, never 0.
+	if out.StorageMB <= 0 {
+		out.StorageMB = storageDefault
 	}
 	return out
 }

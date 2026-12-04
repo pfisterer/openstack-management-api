@@ -133,24 +133,27 @@ func TestAccessOf(t *testing.T) {
 		{"no auto-approve", []model.Node{budget(nil, common.ProjectQuota{ResCompileSeconds: -1, ResAI: -1}, ResCompileSeconds, ResAI)}, Access{}},
 		{"0 is no offer", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 0, ResAI: 1}, ResAI)}, Access{}},
 		{"AI alone gives no access", []model.Node{budget(pool, common.ProjectQuota{ResAI: 1}, ResAI)}, Access{}},
-		{"the most generous value, AI from any budget", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 120}, ResCompileSeconds), budget(pool, common.ProjectQuota{ResCompileSeconds: 300, ResAI: 0}, ResCompileSeconds), budget(pool, common.ProjectQuota{ResAI: 1}, ResAI)}, Access{Access: true, CompileSeconds: 300, AI: true}},
-		{"unlimited is the catalogue's max", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: -1, ResAI: -1}, ResCompileSeconds, ResAI)}, Access{Access: true, CompileSeconds: 600, AI: true}},
-		{"above the max is capped", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 900}, ResCompileSeconds)}, Access{Access: true, CompileSeconds: 600}},
+		{"the most generous value, AI from any budget", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 120}, ResCompileSeconds), budget(pool, common.ProjectQuota{ResCompileSeconds: 300, ResAI: 0}, ResCompileSeconds), budget(pool, common.ProjectQuota{ResAI: 1}, ResAI)}, Access{Access: true, CompileSeconds: 300, AI: true, StorageMB: 1024}},
+		{"unlimited is the catalogue's max", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: -1, ResAI: -1}, ResCompileSeconds, ResAI)}, Access{Access: true, CompileSeconds: 600, AI: true, StorageMB: 1024}},
+		{"above the max is capped", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 900}, ResCompileSeconds)}, Access{Access: true, CompileSeconds: 600, StorageMB: 1024}},
 		{"out of scope counts nothing", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 300})}, Access{}},
 		{"unnamed counts only at the root", []model.Node{budget(pool, common.ProjectQuota{"cores": -1}, "cores", ResCompileSeconds)}, Access{}},
-		{"per-requester limit caps", []model.Node{budget(share(common.ProjectQuota{ResCompileSeconds: 200, ResAI: 1}), common.ProjectQuota{ResCompileSeconds: -1, ResAI: -1}, ResCompileSeconds, ResAI)}, Access{Access: true, CompileSeconds: 200, AI: true}},
-		{"per-requester limit unlimited", []model.Node{budget(share(common.ProjectQuota{ResCompileSeconds: -1}), common.ProjectQuota{ResCompileSeconds: 400, ResAI: 1}, ResCompileSeconds, ResAI)}, Access{Access: true, CompileSeconds: 400}},
+		{"per-requester limit caps", []model.Node{budget(share(common.ProjectQuota{ResCompileSeconds: 200, ResAI: 1}), common.ProjectQuota{ResCompileSeconds: -1, ResAI: -1}, ResCompileSeconds, ResAI)}, Access{Access: true, CompileSeconds: 200, AI: true, StorageMB: 1024}},
+		{"per-requester limit unlimited", []model.Node{budget(share(common.ProjectQuota{ResCompileSeconds: -1}), common.ProjectQuota{ResCompileSeconds: 400, ResAI: 1}, ResCompileSeconds, ResAI)}, Access{Access: true, CompileSeconds: 400, StorageMB: 1024}},
 		{"per-requester limit without latex", []model.Node{budget(share(common.ProjectQuota{"cores": 2}), common.ProjectQuota{ResCompileSeconds: -1}, ResCompileSeconds)}, Access{}},
 		{"storage alone gives no access", []model.Node{budget(pool, common.ProjectQuota{ResStorageMB: 2048}, ResStorageMB)}, Access{}},
 		{"storage from the budget's limit", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 180, ResStorageMB: 2048}, ResCompileSeconds, ResStorageMB)}, Access{Access: true, CompileSeconds: 180, StorageMB: 2048}},
-		{"storage not named is 0", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 180}, ResCompileSeconds, ResStorageMB)}, Access{Access: true, CompileSeconds: 180}},
+		{"storage not named is the catalogue default, never 0 (unlimited downstream)", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 180}, ResCompileSeconds, ResStorageMB)}, Access{Access: true, CompileSeconds: 180, StorageMB: 1024}},
+		{"compile seconds without storage in scope: the default", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 180}, ResCompileSeconds)}, Access{Access: true, CompileSeconds: 180, StorageMB: 1024}},
+		{"storage 0: the default", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 180, ResStorageMB: 0}, ResCompileSeconds, ResStorageMB)}, Access{Access: true, CompileSeconds: 180, StorageMB: 1024}},
+		{"explicit storage below the default is kept", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 180, ResStorageMB: 300}, ResCompileSeconds, ResStorageMB)}, Access{Access: true, CompileSeconds: 180, StorageMB: 300}},
 		{"storage unlimited is the catalogue's max", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 180, ResStorageMB: -1}, ResCompileSeconds, ResStorageMB)}, Access{Access: true, CompileSeconds: 180, StorageMB: 10240}},
 		{"storage above the max is capped", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 180, ResStorageMB: 20000}, ResCompileSeconds, ResStorageMB)}, Access{Access: true, CompileSeconds: 180, StorageMB: 10240}},
 		{"storage: the max over budgets, from another budget than the compile time", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 300, ResStorageMB: 512}, ResCompileSeconds, ResStorageMB), budget(pool, common.ProjectQuota{ResStorageMB: 4096}, ResStorageMB)}, Access{Access: true, CompileSeconds: 300, StorageMB: 4096}},
 		{"storage capped by the per-requester limit", []model.Node{budget(share(common.ProjectQuota{ResCompileSeconds: 200, ResStorageMB: 1024}), common.ProjectQuota{ResCompileSeconds: -1, ResStorageMB: -1}, ResCompileSeconds, ResStorageMB)}, Access{Access: true, CompileSeconds: 200, StorageMB: 1024}},
-		{"storage missing in the per-requester limit is 0", []model.Node{budget(share(common.ProjectQuota{ResCompileSeconds: 200}), common.ProjectQuota{ResCompileSeconds: -1, ResStorageMB: -1}, ResCompileSeconds, ResStorageMB)}, Access{Access: true, CompileSeconds: 200}},
+		{"storage missing in the per-requester limit: the default", []model.Node{budget(share(common.ProjectQuota{ResCompileSeconds: 200}), common.ProjectQuota{ResCompileSeconds: -1, ResStorageMB: -1}, ResCompileSeconds, ResStorageMB)}, Access{Access: true, CompileSeconds: 200, StorageMB: 1024}},
 		{"storage per-requester unlimited", []model.Node{budget(share(common.ProjectQuota{ResCompileSeconds: -1, ResStorageMB: -1}), common.ProjectQuota{ResCompileSeconds: 300, ResStorageMB: 3000}, ResCompileSeconds, ResStorageMB)}, Access{Access: true, CompileSeconds: 300, StorageMB: 3000}},
-		{"storage without auto-approve counts nothing", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 180}, ResCompileSeconds), budget(nil, common.ProjectQuota{ResStorageMB: 4096}, ResStorageMB)}, Access{Access: true, CompileSeconds: 180}},
+		{"storage without auto-approve counts nothing: the default", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 180}, ResCompileSeconds), budget(nil, common.ProjectQuota{ResStorageMB: 4096}, ResStorageMB)}, Access{Access: true, CompileSeconds: 180, StorageMB: 1024}},
 	}
 	for _, c := range cases {
 		if got := AccessOf(c.budgets, catalog, false); got != c.want {
@@ -173,7 +176,15 @@ func TestAccessOf(t *testing.T) {
 	if got := AccessOf(nil, []common.Resource{{ID: ResCompileSeconds, Kind: common.KindRate}, {ID: ResStorageMB, Kind: common.KindRate}}, true); got.StorageMB != DefaultStorageMB {
 		t.Errorf("storage without max for a root admin: %+v, want the default %d", got, DefaultStorageMB)
 	}
-	if got := AccessOf(nil, []common.Resource{{ID: ResCompileSeconds, Kind: common.KindRate}, {ID: ResStorageMB, Kind: common.KindRate, Withdrawn: true}}, true); got.StorageMB != 0 {
-		t.Errorf("withdrawn storage for a root admin: %+v, want 0", got)
+	if got := AccessOf(nil, []common.Resource{{ID: ResCompileSeconds, Kind: common.KindRate}, {ID: ResStorageMB, Kind: common.KindRate, Withdrawn: true}}, true); got.StorageMB != DefaultStorageMB {
+		t.Errorf("withdrawn storage for a root admin: %+v, want the default %d (0 would be unlimited)", got, DefaultStorageMB)
+	}
+	// Access never comes with storage 0: the Overleaf side reads 0 as unlimited.
+	withCompile := []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 180}, ResCompileSeconds)}
+	if got := AccessOf(withCompile, []common.Resource{{ID: ResCompileSeconds, Kind: common.KindRate}}, false); got.StorageMB != DefaultStorageMB {
+		t.Errorf("catalogue without latex-storage-mb: %+v, want the default %d", got, DefaultStorageMB)
+	}
+	if got := AccessOf(withCompile, []common.Resource{{ID: ResCompileSeconds, Kind: common.KindRate}, {ID: ResStorageMB, Kind: common.KindRate, Default: 2048, Max: 10240}}, false); got.StorageMB != 2048 {
+		t.Errorf("the catalogue's own default: %+v, want 2048", got)
 	}
 }

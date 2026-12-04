@@ -70,6 +70,8 @@ func TestLaTeXAccessOverTheTree(t *testing.T) {
 	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "Lab", Limit: common.ProjectQuota{"cores": 8, latex.ResCompileSeconds: 600, latex.ResAI: 1, latex.ResStorageMB: 4096}, EligibleRequesters: common.TokenList{"group:lab"}, AutoApprove: &model.AutoApprove{PerRequesterLimit: common.ProjectQuota{"cores": 2, latex.ResCompileSeconds: 300, latex.ResAI: 1, latex.ResStorageMB: 1024}}, AllowSubBudgetRequests: new(false)})
 	// Storage from an inheriting auto-approve budget: the root's -1, the catalogue's max.
 	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "Inherits", Limit: common.ProjectQuota{}, InheritsLimit: true, EligibleRequesters: common.TokenList{"group:inherits"}, AutoApprove: &model.AutoApprove{}})
+	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "Explicit storage", Limit: common.ProjectQuota{latex.ResCompileSeconds: 200, latex.ResStorageMB: 3000}, EligibleRequesters: common.TokenList{"group:explicit"}, AutoApprove: &model.AutoApprove{}})
+	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "Unlimited storage", Limit: common.ProjectQuota{latex.ResCompileSeconds: 200, latex.ResStorageMB: -1}, EligibleRequesters: common.TokenList{"group:unlimited"}, AutoApprove: &model.AutoApprove{}})
 	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "Lab without latex share", Limit: common.ProjectQuota{"cores": 8, latex.ResCompileSeconds: 600}, EligibleRequesters: common.TokenList{"group:lab2"}, AutoApprove: &model.AutoApprove{PerRequesterLimit: common.ProjectQuota{"cores": 2}}, AllowSubBudgetRequests: new(false)})
 
 	access := func(tokens ...string) latex.Access {
@@ -89,7 +91,9 @@ func TestLaTeXAccessOverTheTree(t *testing.T) {
 		{"approval required, latex inherited (-1)", []string{"group:leiter"}, latex.Access{}},
 		{"auto-approve without latex, under an inheriting budget", []string{"group:students"}, latex.Access{}},
 		{"auto-approve without latex, right under the root", []string{"group:staff"}, latex.Access{}},
-		{"auto-approve pool with latex", []string{"group:thesis"}, latex.Access{Access: true, CompileSeconds: 240}},
+		{"auto-approve pool with compile seconds but without storage: the catalogue default", []string{"group:thesis"}, latex.Access{Access: true, CompileSeconds: 240, StorageMB: 1024}},
+		{"explicit storage", []string{"group:explicit"}, latex.Access{Access: true, CompileSeconds: 200, StorageMB: 3000}},
+		{"storage -1 is the catalogue's max", []string{"group:unlimited"}, latex.Access{Access: true, CompileSeconds: 200, StorageMB: 10240}},
 		{"per-requester limit caps", []string{"group:lab"}, latex.Access{Access: true, CompileSeconds: 300, AI: true, StorageMB: 1024}},
 		{"inherited -1 is the catalogue's max", []string{"group:inherits"}, latex.Access{Access: true, CompileSeconds: 600, AI: true, StorageMB: 10240}},
 		{"per-requester limit without latex", []string{"group:lab2"}, latex.Access{}},

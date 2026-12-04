@@ -115,3 +115,37 @@ func TestPass(t *testing.T) {
 		t.Errorf("removed without grace = %v", f.removed)
 	}
 }
+
+func TestAccessOf(t *testing.T) {
+	catalog := []common.Resource{{ID: "cores"}, {ID: ResCompileSeconds, Provider: Provider, Kind: common.KindRate, Default: 180, Max: 600}, {ID: ResAI, Provider: Provider, Kind: common.KindBool, Default: 1}}
+	budget := func(limit common.ProjectQuota, scope ...string) model.Node {
+		return model.Node{Kind: model.KindBudget, Limit: limit, AvailableResources: scope}
+	}
+	cases := []struct {
+		name    string
+		budgets []model.Node
+		want    Access
+	}{
+		{"no budget", nil, Access{}},
+		{"no latex offered", []model.Node{budget(common.ProjectQuota{"cores": 4}, "cores")}, Access{}},
+		{"0 is no offer", []model.Node{budget(common.ProjectQuota{ResCompileSeconds: 0, ResAI: 1}, ResAI)}, Access{}},
+		{"AI alone gives no access", []model.Node{budget(common.ProjectQuota{ResAI: 1}, ResAI)}, Access{}},
+		{"the most generous value, AI from any budget", []model.Node{budget(common.ProjectQuota{ResCompileSeconds: 120}, ResCompileSeconds), budget(common.ProjectQuota{ResCompileSeconds: 300, ResAI: 0}, ResCompileSeconds), budget(common.ProjectQuota{ResAI: 1}, ResAI)}, Access{Access: true, CompileSeconds: 300, AI: true}},
+		{"AI off everywhere", []model.Node{budget(common.ProjectQuota{ResCompileSeconds: 240, ResAI: 0}, ResCompileSeconds)}, Access{Access: true, CompileSeconds: 240}},
+		{"unlimited is the catalogue's max", []model.Node{budget(common.ProjectQuota{ResCompileSeconds: -1, ResAI: -1}, ResCompileSeconds, ResAI)}, Access{Access: true, CompileSeconds: 600, AI: true}},
+		{"above the max is capped", []model.Node{budget(common.ProjectQuota{ResCompileSeconds: 900}, ResCompileSeconds)}, Access{Access: true, CompileSeconds: 600}},
+		{"out of scope counts nothing", []model.Node{budget(common.ProjectQuota{ResCompileSeconds: 300})}, Access{}},
+		{"the root names nothing: the whole catalogue", []model.Node{budget(common.ProjectQuota{"cores": -1}, "cores", ResCompileSeconds, ResAI)}, Access{Access: true, CompileSeconds: 600, AI: true}},
+	}
+	for _, c := range cases {
+		if got := AccessOf(c.budgets, catalog); got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+	if got := AccessOf([]model.Node{budget(common.ProjectQuota{ResCompileSeconds: -1}, ResCompileSeconds)}, []common.Resource{{ID: "cores"}}); got != (Access{}) {
+		t.Errorf("without latex in the catalogue: %+v", got)
+	}
+	if got := AccessOf([]model.Node{budget(common.ProjectQuota{ResCompileSeconds: -1}, ResCompileSeconds)}, []common.Resource{{ID: ResCompileSeconds, Kind: common.KindRate}}); got.CompileSeconds != DefaultCompileSeconds {
+		t.Errorf("catalogue without max: %+v, want the default %d", got, DefaultCompileSeconds)
+	}
+}

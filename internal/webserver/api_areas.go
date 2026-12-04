@@ -10,28 +10,38 @@ import (
 	"github.com/pfisterer/cloud-self-service-golib/ginweb"
 	"go.uber.org/zap"
 
+	"github.com/pfisterer/openstack-management-api/internal/common"
 	"github.com/pfisterer/openstack-management-api/internal/core/model"
+	"github.com/pfisterer/openstack-management-api/internal/features"
 	"github.com/pfisterer/openstack-management-api/internal/identity"
 	"github.com/pfisterer/openstack-management-api/internal/provider/latex"
 )
 
-// AreasConfig configures the routes other services read an area's projects with.
+// AreasConfig configures the routes other services read an area with.
 type AreasConfig struct {
 	// ServiceReadTokens are the services' tokens by name (SERVICE_READ_TOKENS); none closes the routes (401 for everyone).
 	ServiceReadTokens map[string]string
-	// LaTeXProjects are the active projects of the area LaTeX (approved or with a change waiting); nil answers 503.
+	// LaTeXProjects are the active projects of the area LaTeX (approved or with a change waiting); nil answers 503. Deprecated with GET /v1/areas/latex/projects.
 	LaTeXProjects func(ctx context.Context) ([]model.Node, error)
+	// LaTeXAccess is what a person with these tokens (canonical, not empty) may do in Overleaf by the budgets they may request under; nil answers 503.
+	LaTeXAccess func(tokens common.TokenList) (latex.Access, error)
+	// Features are the feature gates (FEATURE_GATES): the access answer is no for whoever the gate latex is closed to.
+	Features features.Gates
 }
+
+// maxAccessTokens bounds the tokens one access question may name: a person has their user token and their groups, never thousands.
+const maxAccessTokens = 500
 
 // LaTeXProjectsResponse is the answer of GET /v1/areas/latex/projects.
 type LaTeXProjectsResponse struct {
 	Projects []latex.Project `json:"projects"`
 }
 
-// RegisterAreaRoutes mounts GET /v1/areas/latex/projects behind a service read token. Read-only: nothing else is registered here, and the person routes stay closed to these tokens (they are no API tokens).
+// RegisterAreaRoutes mounts GET /v1/areas/latex/access and the deprecated GET /v1/areas/latex/projects behind a service read token. Read-only: nothing else is registered here, and the person routes stay closed to these tokens (they are no API tokens).
 func RegisterAreaRoutes(router *gin.Engine, cfg AreasConfig, log *zap.SugaredLogger) {
 	areas := router.Group("/v1/areas")
 	areas.Use(requireServiceToken(cfg.ServiceReadTokens, log))
+	areas.GET("/latex/access", latexAccess(cfg, log))
 	areas.GET("/latex/projects", listLaTeXProjects(cfg, log))
 }
 
@@ -57,14 +67,54 @@ func requireServiceToken(tokens map[string]string, log *zap.SugaredLogger) gin.H
 	}
 }
 
-// listLaTeXProjects returns every active LaTeX project with its members and its level.
+// latexAccess answers whether one person may use Overleaf, and with which settings, from the budgets they may request under.
 //
-//	@Summary		Active LaTeX projects (for the Overleaf side)
-//	@Description	Every project of the area LaTeX that is approved or has a change waiting, with its members as tokens (owner first, every role) and its level: compile_seconds (180 where the project names none) and ai (1 on, 0 off; 1 where the project names nothing). Only with a service read token (SERVICE_READ_TOKENS).
+//	@Summary		Overleaf access of one person (for the Overleaf side)
+//	@Description	Whether the person with the given tokens (their user token "user:<email>" and their groups, as the role provider resolves them; repeat token for each) may use Overleaf, and with which settings. Behind the feature gate latex first: closed to the person, the answer is no access. Then the approved budgets the person may request under (eligible requester, or manager of the budget), each with the limit that applies to it, inherited ones included: access when one of them offers latex-compile-seconds (above 0 or unlimited); compile_seconds is the most generous value, unlimited counting as the catalogue's max; ai when one of them offers latex-ai as well. Without access compile_seconds is 0 and ai false. No LaTeX project is needed. Only with a service read token (SERVICE_READ_TOKENS).
+//	@Tags			areas
+//	@Produce		json
+//	@Param			token	query		[]string	true	"The person's tokens (user:<email>, group:<name>); repeat for each"	collectionFormat(multi)
+//	@Success		200		{object}	latex.Access
+//	@Failure		400		{object}	map[string]any	"No token, or too many."
+//	@Failure		401		{object}	map[string]any	"No valid service read token."
+//	@Failure		503		{object}	map[string]any	"LaTeX is not configured."
+//	@Router			/v1/areas/latex/access [get]
+func latexAccess(cfg AreasConfig, log *zap.SugaredLogger) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if cfg.LaTeXAccess == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "LaTeX is not configured", "code": "unavailable"})
+			return
+		}
+		tokens := common.CanonicalTokens(common.TokenList(c.QueryArray("token")))
+		if len(tokens) == 0 || len(tokens) > maxAccessTokens {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "name the person's tokens: token=user:<email>&token=group:<name>…", "code": "invalid_request"})
+			return
+		}
+		if !cfg.Features.Open(features.LaTeX, tokens) {
+			log.Debugw("LaTeX access: gate closed", "service", c.GetString(serviceNameKey), "tokens", len(tokens))
+			c.JSON(http.StatusOK, latex.Access{})
+			return
+		}
+		out, err := cfg.LaTeXAccess(tokens)
+		if err != nil {
+			log.Errorw("LaTeX access: budgets unreadable", "error", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error", "code": "internal"})
+			return
+		}
+		log.Debugw("LaTeX access read", "service", c.GetString(serviceNameKey), "tokens", len(tokens), "access", out.Access, "compile_seconds", out.CompileSeconds, "ai", out.AI)
+		c.JSON(http.StatusOK, out)
+	}
+}
+
+// listLaTeXProjects returns every active LaTeX project with its members and its level. Deprecated: access comes from the budgets now (GET /v1/areas/latex/access) and no LaTeX projects are created any more; it stays until overleaf-sync no longer reads it, so the order of the rollouts does not matter.
+//
+//	@Summary		Active LaTeX projects (deprecated, for the Overleaf side)
+//	@Description	Deprecated: use GET /v1/areas/latex/access. Every project of the area LaTeX that is approved or has a change waiting, with its members as tokens (owner first, every role) and its level: compile_seconds (180 where the project names none) and ai (1 on, 0 off; 1 where the project names nothing). Only with a service read token (SERVICE_READ_TOKENS).
 //	@Tags			areas
 //	@Produce		json
 //	@Success		200	{object}	LaTeXProjectsResponse
 //	@Failure		401	{object}	map[string]any	"No valid service read token."
+//	@Deprecated
 //	@Router			/v1/areas/latex/projects [get]
 func listLaTeXProjects(cfg AreasConfig, log *zap.SugaredLogger) gin.HandlerFunc {
 	return func(c *gin.Context) {

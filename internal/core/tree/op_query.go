@@ -184,6 +184,37 @@ func (s *Service) ListEligibleForMe(userTokens common.TokenList, limit, offset i
 	}, limit, offset, userTokens)
 }
 
+// BudgetsInReach returns every approved budget a person with these tokens may request under: the ones naming a token as eligible requester (ListEligibleForMe) and the ones a token administers directly (a manager may request under the budget, too; ListMyBudgets), each once. Each comes with the limit that applies to it (a budget inheriting its parent's limit shows that one, attachInheritedLimits) and its available_resources: the same reading the portal's "Meine Ressourcen" and its menu take of what a budget offers. Unpaginated; for a service answering for one person (GET /v1/areas/latex/access), never for a listing.
+func (s *Service) BudgetsInReach(userTokens common.TokenList) ([]model.Node, error) {
+	if len(userTokens) == 0 {
+		return nil, invalid("Für die Person sind keine Tokens bekannt.", "No tokens are known for the person.")
+	}
+	ctx, cancel := s.newCtx()
+	defer cancel()
+
+	eligible, err := s.store.ListNodes(ctx, nodestore.NodeQuery{Kinds: []string{model.KindBudget}, Statuses: []string{model.StatusApproved}, EligibleAny: userTokens}, 0, 0)
+	if err != nil {
+		return nil, fmt.Errorf("load eligible budgets: %w", err)
+	}
+	managed, err := s.store.ListNodes(ctx, nodestore.NodeQuery{Kinds: []string{model.KindBudget}, Statuses: []string{model.StatusApproved}, AdminScopeAny: userTokens}, 0, 0)
+	if err != nil {
+		return nil, fmt.Errorf("load administered budgets: %w", err)
+	}
+	seen := make(map[string]bool, len(eligible)+len(managed))
+	out := make([]model.Node, 0, len(eligible)+len(managed))
+	for _, n := range append(eligible, managed...) {
+		if !seen[n.ID] {
+			seen[n.ID] = true
+			out = append(out, n)
+		}
+	}
+	out, err = s.attachInheritedLimits(ctx, out)
+	if err != nil {
+		return nil, err
+	}
+	return s.attachAvailableResources(out), nil
+}
+
 // ListEligibleForOwner returns the approved budgets the given owner tokens may
 // request under. Root-admin only — used by the promote flow so the admin can see
 // which budgets make sense as a promotion target for a specific owner.

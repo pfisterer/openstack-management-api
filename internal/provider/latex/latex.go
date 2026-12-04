@@ -1,4 +1,4 @@
-// Package latex is the provider of the area LaTeX (common.AreaLaTeX): LaTeX in the browser on the Overleaf service. It carries nothing out — nothing is created anywhere for a project —, the Overleaf side reads the active projects through GET /v1/areas/latex/projects (a service token of SERVICE_READ_TOKENS) and grants each member the compile time and the AI of their most generous project. What it does in the tree is what every provider does there: mark its projects as carried out (a binding, so the portal does not show them as being set up), and remove a released project once its deletion is due.
+// Package latex is the provider of the area LaTeX (common.AreaLaTeX): LaTeX in the browser on the Overleaf service. It carries nothing out — nothing is created anywhere. Access comes from the budgets, not from projects: whoever may request under a budget offering the area (inherited limits count) may use Overleaf, with the most generous compile time and the AI of those budgets; the Overleaf side asks per person through GET /v1/areas/latex/access (a service token of SERVICE_READ_TOKENS), behind the feature gate latex. LaTeX projects are no longer created; for the ones that still exist the deprecated GET /v1/areas/latex/projects stays, and the provider does in the tree what every provider does there: mark its projects as carried out (a binding, so the portal does not show them as being set up), and remove a released project once its deletion is due.
 package latex
 
 import (
@@ -37,7 +37,7 @@ func Configured(resources []common.Resource) bool {
 	return slices.ContainsFunc(resources, func(r common.Resource) bool { return r.Provider == Provider })
 }
 
-// Project is a LaTeX project as the Overleaf side reads it (GET /v1/areas/latex/projects).
+// Project is a LaTeX project as the Overleaf side reads it (GET /v1/areas/latex/projects, deprecated).
 type Project struct {
 	ID              string  `json:"id"`
 	Name            string  `json:"name"`
@@ -73,6 +73,71 @@ func ProjectOf(n model.Node) Project {
 		add(u.Token)
 	}
 	return p
+}
+
+// Access is what one person may do in Overleaf, from the budgets they may request under (GET /v1/areas/latex/access): access at all, the longest compile run and the AI in the editor. No LaTeX project is needed any more: a budget offering the area is enough.
+type Access struct {
+	// Access is true when a budget in reach offers latex-compile-seconds (a value above 0, or unlimited).
+	Access bool `json:"access"`
+	// CompileSeconds is the most generous value over those budgets; unlimited (-1) counts as the catalogue's max. 0 without access.
+	CompileSeconds int `json:"compile_seconds"`
+	// AI is true when one of those budgets offers latex-ai as well. False without access.
+	AI bool `json:"ai"`
+}
+
+// AccessOf is a person's Access from the budgets they may request under (tree.Service.BudgetsInReach: each with the limit that applies to it, inherited ones included, and its available_resources). A budget offers a resource the way the portal reads it under "Meine Ressourcen": in its available_resources (the root holds the whole catalogue, any other budget what its limit holds), with its value, unlimited or, at the root, unnamed taken as the catalogue's max. A withdrawn resource, or none in the catalogue, offers nothing.
+func AccessOf(budgets []model.Node, resources []common.Resource) Access {
+	compile, ok := resourceByID(resources, ResCompileSeconds)
+	if !ok {
+		return Access{}
+	}
+	ceiling := compile.Max
+	if ceiling <= 0 {
+		ceiling = max(compile.Default, DefaultCompileSeconds)
+	}
+	var out Access
+	for _, b := range budgets {
+		if secs, offered := offeredValue(b, ResCompileSeconds, ceiling); offered {
+			out.Access = true
+			out.CompileSeconds = max(out.CompileSeconds, secs)
+		}
+	}
+	if !out.Access {
+		return Access{}
+	}
+	if _, ok := resourceByID(resources, ResAI); ok {
+		for _, b := range budgets {
+			if _, offered := offeredValue(b, ResAI, 1); offered {
+				out.AI = true
+				break
+			}
+		}
+	}
+	return out
+}
+
+// offeredValue is what budget b offers of resource id: its value capped at ceiling, ceiling where it is unlimited (or, at the root, unnamed); offered is false when id is not in the budget's scope or its value is 0.
+func offeredValue(b model.Node, id string, ceiling int) (int, bool) {
+	if !slices.Contains(b.AvailableResources, id) {
+		return 0, false
+	}
+	v, named := b.Limit[id]
+	switch {
+	case v > 0:
+		return min(v, ceiling), true
+	case v == common.UnlimitedQuota || !named:
+		return ceiling, true
+	}
+	return 0, false
+}
+
+func resourceByID(resources []common.Resource, id string) (common.Resource, bool) {
+	for _, r := range resources {
+		if r.ID == id && !r.Withdrawn {
+			return r, true
+		}
+	}
+	return common.Resource{}, false
 }
 
 // TreeSync is what the syncer needs of the tree (tree.ProviderSync).

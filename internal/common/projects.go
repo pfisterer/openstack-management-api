@@ -164,7 +164,7 @@ const (
 	AreaCloud      = "cloud"
 	AreaWorkspaces = "workspaces"
 	AreaLLM        = "llm"
-	// AreaLaTeX is LaTeX in the browser (Overleaf): whoever is a member of a project of it may use the service, with the compile time and the AI in the editor of their most generous project. Nothing is created anywhere: the Overleaf side reads the projects (GET /v1/areas/latex/projects).
+	// AreaLaTeX is LaTeX in the browser (Overleaf): whoever may request under a budget offering it may use the service, with the compile time and the AI in the editor of their most generous budget. Nothing is created anywhere: the Overleaf side asks per person (GET /v1/areas/latex/access).
 	AreaLaTeX = "latex"
 )
 

@@ -325,7 +325,7 @@ func RunApplication() {
 		go gpuCatalog.Run(ctx, time.Duration(max(config.AIaaS.ClassIntervalSeconds, 5))*time.Second)
 	}
 
-	// LaTeX (Overleaf) as a provider that creates nothing: it marks its projects as carried out and removes released ones when due; the Overleaf side reads them (GET /v1/areas/latex/projects).
+	// LaTeX (Overleaf) as a provider that creates nothing: it marks its projects as carried out and removes released ones when due; the Overleaf side asks per person (GET /v1/areas/latex/access, from the budgets) and may still read the old projects (GET /v1/areas/latex/projects, deprecated).
 	// One view for the loop and the read route: every ProviderSync is one more channel the service signals on.
 	var latexView *tree.ProviderSync
 	if latex.Configured(allResources.Resources()) {
@@ -533,6 +533,8 @@ func RunApplication() {
 		Areas: webserver.AreasConfig{
 			ServiceReadTokens: config.ServiceReadTokens,
 			LaTeXProjects:     latexProjects(latexView),
+			LaTeXAccess:       latexAccess(latexView != nil, treeSvc, allResources),
+			Features:          config.FeatureGates,
 		},
 		AuthMiddleware:     authMiddleware,
 		CORSAllowedOrigins: config.WebServer.CORSAllowedOrigins,
@@ -557,6 +559,20 @@ func latexProjects(view *tree.ProviderSync) func(context.Context) ([]model.Node,
 		return nil
 	}
 	return func(ctx context.Context) ([]model.Node, error) { return view.Leaves(ctx, latex.Active) }
+}
+
+// latexAccess answers a person's Overleaf access from the budgets they may request under; nil (LaTeX not configured) answers the route with 503.
+func latexAccess(configured bool, svc *tree.Service, catalog common.ResourceCatalog) func(common.TokenList) (latex.Access, error) {
+	if !configured {
+		return nil
+	}
+	return func(tokens common.TokenList) (latex.Access, error) {
+		budgets, err := svc.BudgetsInReach(tokens)
+		if err != nil {
+			return latex.Access{}, err
+		}
+		return latex.AccessOf(budgets, catalog.Resources()), nil
+	}
 }
 
 // activeProviders are the providers besides OpenStack configured here.

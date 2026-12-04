@@ -189,7 +189,7 @@ type AppConfiguration struct {
 	// ProviderResources are the resources of the providers besides OpenStack
 	// (from PROVIDER_RESOURCES), each carrying its provider's name.
 	ProviderResources []common.Resource `json:"provider_resources,omitempty"`
-	// ServiceReadTokens (from SERVICE_READ_TOKENS, "name=secret,name=secret") are the tokens other services read the routes for services with (GET /v1/areas/latex/projects), by name — today overleaf-sync, the Overleaf side of the area LaTeX. Never logged.
+	// ServiceReadTokens (from SERVICE_READ_TOKENS, "name=secret,name=secret") are the tokens other services read the routes for services with (GET /v1/areas/latex/access, the deprecated GET /v1/areas/latex/projects), by name — today overleaf-sync, the Overleaf side of the area LaTeX. Never logged.
 	ServiceReadTokens map[string]string `json:"-"`
 	// AIaaS is where the AI service (aiaas-management-api) is and the token of the tree there; no URL = the provider is off.
 	AIaaS                 AIaaSConfig `json:"aiaas"`

@@ -266,7 +266,7 @@ func SetupGinWebserver(cfg SetupConfig) *gin.Engine {
 	RegisterUsageAdminRoutes(apiV1Group, cfg.API, cfg.RootAdminTokens, cfg.Log)
 	RegisterCatalogAdminRoutes(apiV1Group, cfg.API, cfg.RootAdminTokens, cfg.Log)
 
-	// The routes for services (GET /v1/areas/latex/projects): a group of their own, with a service read token instead of a person's sign-in, outside the CORS group (no browser calls them).
+	// The routes for services (GET /v1/areas/latex/access, the deprecated GET /v1/areas/latex/projects): a group of their own, with a service read token instead of a person's sign-in, outside the CORS group (no browser calls them).
 	RegisterAreaRoutes(router, cfg.Areas, cfg.Log)
 
 	// The MCP endpoint: same authentication as /v1, deliberately WITHOUT

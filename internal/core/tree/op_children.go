@@ -41,7 +41,7 @@ type ChildFilter struct {
 	// those of every sub-budget below it — instead of its direct children.
 	// Allocations only: the sub-budgets themselves are what the tree shows.
 	Deep bool
-	// Area restricts to the projects of one area ("cloud", "workspaces", "llm"):
+	// Area restricts to the projects of one area ("cloud", "workspaces", "llm", "latex"):
 	// those holding or asking for more than zero of its resources, and those
 	// holding nothing yet (they could become any).
 	Area string

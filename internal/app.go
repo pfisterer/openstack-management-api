@@ -34,6 +34,7 @@ import (
 	"github.com/pfisterer/openstack-management-api/internal/dev"
 	"github.com/pfisterer/openstack-management-api/internal/estimate"
 	"github.com/pfisterer/openstack-management-api/internal/provider/aiaas"
+	"github.com/pfisterer/openstack-management-api/internal/provider/latex"
 	"github.com/pfisterer/openstack-management-api/internal/provider/openstack/catalog"
 	osclient "github.com/pfisterer/openstack-management-api/internal/provider/openstack/client"
 	"github.com/pfisterer/openstack-management-api/internal/provider/openstack/reconciler"
@@ -255,6 +256,9 @@ func RunApplication() {
 	if config.AIaaS.URL != "" {
 		deleting = append(deleting, aiaas.Provider)
 	}
+	if latex.Configured(allResources.Resources()) {
+		deleting = append(deleting, latex.Provider)
+	}
 	treeSvc.SetDeletingProviders(deleting...)
 	treeSvc.SetMaxProjectsPerOwner(config.MaxProjectsPerOwner)
 	// What the providers tell the tree beyond their resources: the caps a budget sets for the projects below it, and how many members a project of theirs may list.
@@ -319,6 +323,21 @@ func RunApplication() {
 		gpuCatalog.OnNew = treeSvc.AdoptNewResources
 		gpuCatalog.OnRename = treeSvc.RenameResources
 		go gpuCatalog.Run(ctx, time.Duration(max(config.AIaaS.ClassIntervalSeconds, 5))*time.Second)
+	}
+
+	// LaTeX (Overleaf) as a provider that creates nothing: it marks its projects as carried out and removes released ones when due; the Overleaf side reads them (GET /v1/areas/latex/projects).
+	// One view for the loop and the read route: every ProviderSync is one more channel the service signals on.
+	var latexView *tree.ProviderSync
+	if latex.Configured(allResources.Resources()) {
+		latexView = treeSvc.ProviderSync(latex.Provider)
+		syncer := &latex.Syncer{
+			Tree:      latexView,
+			GraceDays: config.Reconciler.ReleasedDeleteGraceDays,
+			Interval:  time.Duration(config.AIaaS.IntervalSeconds) * time.Second,
+			Log:       logger,
+		}
+		logger.Infow("Starting the LaTeX provider", "service_read_tokens", len(config.ServiceReadTokens))
+		go syncer.Run(ctx)
 	}
 
 	// A local ReconcilerAPI variable avoids passing a typed nil as the interface,
@@ -491,7 +510,7 @@ func RunApplication() {
 			Identity:     identitySvc,
 			// Asked per request: the reconciler may still be connecting.
 			ProvisioningEnabled:   func() bool { return reconcilerAPI != nil && reconcilerAPI.Ready() },
-			Providers:             activeProviders(config),
+			Providers:             activeProviders(config, allResources.Resources()),
 			Caps:                  treeSvc.Caps(),
 			OpenstackDashboardURL: config.WebServer.OpenstackDashboardURL,
 			Retirement:            retirementConfig(config),
@@ -509,8 +528,12 @@ func RunApplication() {
 				AllowNever: config.WebServer.APITokenAllowNeverExpires,
 			},
 		},
-		Reconciler:         reconcilerAPI,
-		RootAdminTokens:    config.RootAdminTokens,
+		Reconciler:      reconcilerAPI,
+		RootAdminTokens: config.RootAdminTokens,
+		Areas: webserver.AreasConfig{
+			ServiceReadTokens: config.ServiceReadTokens,
+			LaTeXProjects:     latexProjects(latexView),
+		},
 		AuthMiddleware:     authMiddleware,
 		CORSAllowedOrigins: config.WebServer.CORSAllowedOrigins,
 	})
@@ -528,12 +551,24 @@ func RunApplication() {
 	logger.Info("Application completed successfully")
 }
 
-// activeProviders are the providers besides OpenStack configured here.
-func activeProviders(config AppConfiguration) []string {
-	if config.AIaaS.URL != "" {
-		return []string{aiaas.Provider}
+// latexProjects lists the active LaTeX projects through view; nil (LaTeX not configured) answers the route with 503.
+func latexProjects(view *tree.ProviderSync) func(context.Context) ([]model.Node, error) {
+	if view == nil {
+		return nil
 	}
-	return nil
+	return func(ctx context.Context) ([]model.Node, error) { return view.Leaves(ctx, latex.Active) }
+}
+
+// activeProviders are the providers besides OpenStack configured here.
+func activeProviders(config AppConfiguration, resources []common.Resource) []string {
+	var out []string
+	if config.AIaaS.URL != "" {
+		out = append(out, aiaas.Provider)
+	}
+	if latex.Configured(resources) {
+		out = append(out, latex.Provider)
+	}
+	return out
 }
 
 // flavorSource lists OpenStack's flavours through the reconciler's connection; none without a reconciler, and catalog.ErrUnavailable while it connects (the cache then serves the configured fallback).

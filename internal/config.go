@@ -189,6 +189,8 @@ type AppConfiguration struct {
 	// ProviderResources are the resources of the providers besides OpenStack
 	// (from PROVIDER_RESOURCES), each carrying its provider's name.
 	ProviderResources []common.Resource `json:"provider_resources,omitempty"`
+	// ServiceReadTokens (from SERVICE_READ_TOKENS, "name=secret,name=secret") are the tokens other services read the routes for services with (GET /v1/areas/latex/projects), by name — today overleaf-sync, the Overleaf side of the area LaTeX. Never logged.
+	ServiceReadTokens map[string]string `json:"-"`
 	// AIaaS is where the AI service (aiaas-management-api) is and the token of the tree there; no URL = the provider is off.
 	AIaaS                 AIaaSConfig `json:"aiaas"`
 	ServiceTimeoutSeconds int         `json:"service_timeout_seconds"`
@@ -298,6 +300,10 @@ func loadAppConfiguration() (AppConfiguration, error) {
 	if err != nil {
 		return AppConfiguration{}, err
 	}
+	serviceReadTokens, err := loadServiceReadTokens()
+	if err != nil {
+		return AppConfiguration{}, err
+	}
 
 	cfg := AppConfiguration{
 		Storage: StorageConfiguration{
@@ -373,6 +379,7 @@ func loadAppConfiguration() (AppConfiguration, error) {
 		RootAdminTokens:    envconf.StringSlice("ROOT_ADMIN_TOKENS", []string{}),
 		ProjectDefinitions: resourceCatalogue,
 		ProviderResources:  providerResources,
+		ServiceReadTokens:  serviceReadTokens,
 		AIaaS: AIaaSConfig{
 			URL:                  envconf.String("AIAAS_URL", ""),
 			Token:                envconf.String("AIAAS_TREE_TOKEN", ""),
@@ -524,6 +531,37 @@ func loadProviderResources(openstack []common.Resource) ([]common.Resource, erro
 	}
 	if err := common.ValidateResources(slices.Concat(openstack, out)); err != nil {
 		return nil, fmt.Errorf("%s: %w", providerResourcesEnv, err)
+	}
+	return out, nil
+}
+
+// serviceReadTokensEnv holds the service read tokens, "name=secret" separated by commas.
+const serviceReadTokensEnv = "SERVICE_READ_TOKENS"
+
+// minServiceTokenLength refuses a secret short enough to guess.
+const minServiceTokenLength = 32
+
+// loadServiceReadTokens reads SERVICE_READ_TOKENS. A malformed entry, a short secret or a name or secret given twice stops the start rather than leaving a service locked out or two services indistinguishable.
+func loadServiceReadTokens() (map[string]string, error) {
+	out := map[string]string{}
+	secrets := map[string]bool{}
+	for _, part := range strings.Split(envconf.String(serviceReadTokensEnv, ""), ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name, secret, ok := strings.Cut(part, "=")
+		name, secret = strings.TrimSpace(name), strings.TrimSpace(secret)
+		if !ok || name == "" || secret == "" {
+			return nil, fmt.Errorf("%s: an entry is not name=secret", serviceReadTokensEnv)
+		}
+		if len(secret) < minServiceTokenLength {
+			return nil, fmt.Errorf("%s: the secret of %q is shorter than %d characters", serviceReadTokensEnv, name, minServiceTokenLength)
+		}
+		if _, dup := out[name]; dup || secrets[secret] {
+			return nil, fmt.Errorf("%s: %q or its secret is given twice", serviceReadTokensEnv, name)
+		}
+		out[name], secrets[secret] = secret, true
 	}
 	return out, nil
 }

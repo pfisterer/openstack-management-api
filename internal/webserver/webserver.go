@@ -54,6 +54,8 @@ type SetupConfig struct {
 	// CORSAllowedOrigins are the browser origins allowed to call /v1
 	// cross-origin. Empty means none — see ginweb.EnableCORS.
 	CORSAllowedOrigins []string
+	// Areas are the routes other services read an area's projects with (api_areas.go).
+	Areas AreasConfig
 }
 
 // ConfigResponse contains system-wide resource configuration for the frontend.
@@ -264,6 +266,9 @@ func SetupGinWebserver(cfg SetupConfig) *gin.Engine {
 	RegisterUsageAdminRoutes(apiV1Group, cfg.API, cfg.RootAdminTokens, cfg.Log)
 	RegisterCatalogAdminRoutes(apiV1Group, cfg.API, cfg.RootAdminTokens, cfg.Log)
 
+	// The routes for services (GET /v1/areas/latex/projects): a group of their own, with a service read token instead of a person's sign-in, outside the CORS group (no browser calls them).
+	RegisterAreaRoutes(router, cfg.Areas, cfg.Log)
+
 	// The MCP endpoint: same authentication as /v1, deliberately WITHOUT
 	// RejectWritesForReadOnlyTokens. Every MCP call is a POST, so the method
 	// cannot say whether an operation writes — the tool does, and mcp.go checks
@@ -378,7 +383,7 @@ type uiResource struct {
 	// Provider is the system that carries the resource out (openstack,
 	// workspaces), so the UI can group by it.
 	Provider string `json:"provider,omitempty"`
-	// Area is the concern it serves (cloud, workspaces, llm): the UI arranges projects and forms by it.
+	// Area is the concern it serves (cloud, workspaces, llm, latex): the UI arranges projects and forms by it.
 	Area string `json:"area,omitempty"`
 	// Window is the time window of an amount per window (kind window): 24h, 7d or 30d.
 	Window string `json:"window,omitempty"`

@@ -1,0 +1,117 @@
+package latex
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/pfisterer/openstack-management-api/internal/common"
+	"github.com/pfisterer/openstack-management-api/internal/core/model"
+)
+
+func TestProjectOf(t *testing.T) {
+	end := "2027-03-31"
+	n := model.Node{ID: "p_1", Name: "Thesis", Status: model.StatusApproved, Owner: "user:o@example.org", TerminationDate: &end,
+		AuthorizedUsers: []common.AuthorizedUser{{Token: "group:course", Role: "reader"}, {Token: "user:o@example.org", Role: "member"}, {Token: "user:t@example.org", Role: "member"}},
+		Limit:           common.ProjectQuota{ResCompileSeconds: 300, ResAI: 0}}
+	p := ProjectOf(n)
+	if p.ID != "p_1" || p.Name != "Thesis" || p.Status != model.StatusApproved || p.TerminationDate == nil || *p.TerminationDate != end {
+		t.Errorf("project = %+v", p)
+	}
+	if !slices.Equal(p.AuthorizedUsers, []string{"user:o@example.org", "group:course", "user:t@example.org"}) {
+		t.Errorf("members = %v (owner first, each once, every role)", p.AuthorizedUsers)
+	}
+	if p.CompileSeconds != 300 || p.AI != 0 {
+		t.Errorf("level = %d s, ai %d; want 300 s, ai 0 (named values hold)", p.CompileSeconds, p.AI)
+	}
+
+	// Nothing named: the basic level.
+	basic := ProjectOf(model.Node{ID: "p_2", Limit: common.ProjectQuota{ResAI: 1}})
+	if basic.CompileSeconds != DefaultCompileSeconds || basic.AI != 1 || basic.AuthorizedUsers == nil {
+		t.Errorf("basic = %+v, want %d s, ai 1, members [] not null", basic, DefaultCompileSeconds)
+	}
+	if p := ProjectOf(model.Node{ID: "p_3", Limit: common.ProjectQuota{ResCompileSeconds: 60}}); p.AI != DefaultAI {
+		t.Errorf("ai not named = %d, want the default %d", p.AI, DefaultAI)
+	}
+}
+
+func TestConfigured(t *testing.T) {
+	if Configured([]common.Resource{{ID: "cores", Provider: "openstack"}, {ID: "llm-rpm", Provider: "aiaas"}}) {
+		t.Error("configured without a latex resource")
+	}
+	if !Configured([]common.Resource{{ID: ResCompileSeconds, Provider: Provider, Area: common.AreaLaTeX}}) {
+		t.Error("not configured with a latex resource")
+	}
+}
+
+type fakeTree struct {
+	leaves  []model.Node
+	marked  map[string]string
+	removed []string
+}
+
+func (f *fakeTree) Leaves(_ context.Context, statuses []string) ([]model.Node, error) {
+	var out []model.Node
+	for _, n := range f.leaves {
+		if slices.Contains(statuses, n.Status) {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+func (f *fakeTree) Changes() <-chan struct{} { return nil }
+func (f *fakeTree) RecordExternalID(_ context.Context, leafID, externalID string) error {
+	f.marked[leafID] = externalID
+	return nil
+}
+func (f *fakeTree) RemoveRetired(_ context.Context, leafID string) (bool, error) {
+	f.removed = append(f.removed, leafID)
+	return true, nil
+}
+
+func TestPass(t *testing.T) {
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	released := func(id string, day time.Time, flags ...string) model.Node {
+		return model.Node{ID: id, Kind: model.KindProject, Status: model.StatusReleased, Flags: flags,
+			History: []model.HistoryEntry{{Timestamp: day.Format(time.RFC3339), StatusTo: model.StatusReleased}}}
+	}
+	bound := model.Node{ID: "p_bound", Kind: model.KindProject, Status: model.StatusApproved}
+	bound.EditBinding(Provider, func(b *model.Binding) { b.ExternalID = "p_bound" })
+	f := &fakeTree{marked: map[string]string{}, leaves: []model.Node{
+		{ID: "p_new", Kind: model.KindProject, Status: model.StatusApproved},
+		{ID: "p_change", Kind: model.KindProject, Status: model.StatusChangePending},
+		bound,
+		{ID: "p_pending", Kind: model.KindProject, Status: model.StatusPending},
+		released("p_recent", now.AddDate(0, 0, -3)),
+		released("p_due", now.AddDate(0, 0, -40)),
+		released("p_asked", now.AddDate(0, 0, -1), model.FlagDeleteRequested),
+	}}
+	s := &Syncer{Tree: f, GraceDays: 30, Log: zap.NewNop().Sugar(), now: func() time.Time { return now }}
+	res, err := s.Pass(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.marked) != 2 || f.marked["p_new"] != "p_new" || f.marked["p_change"] != "p_change" {
+		t.Errorf("marked = %v, want the two active ones without a binding, by their own id", f.marked)
+	}
+	slices.Sort(f.removed)
+	if !slices.Equal(f.removed, []string{"p_asked", "p_due"}) {
+		t.Errorf("removed = %v, want the one past its grace and the one whose deletion was asked for", f.removed)
+	}
+	if res.Marked != 2 || res.Removed != 2 || res.Failed != 0 {
+		t.Errorf("result = %+v", res)
+	}
+
+	// Without a grace period a released project stays until its deletion is asked for.
+	f.removed = nil
+	s.GraceDays = 0
+	if _, err := s.Pass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.removed, []string{"p_asked"}) {
+		t.Errorf("removed without grace = %v", f.removed)
+	}
+}

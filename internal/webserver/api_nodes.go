@@ -55,7 +55,7 @@ func getNode(cfg APIConfig) gin.HandlerFunc {
 //	@Param			sort		query		string	false	"Sort key: name, owner, status, termination_date, created_at, servers, reserved:<resource id>, used:<resource id> or used:<id>,<id>,… (sum in use)"
 //	@Param			order		query		string	false	"Sort order"	Enums(asc, desc)
 //	@Param			deep		query		bool	false	"Instead of the direct children: the allocations of the whole subtree, sub-budgets included"
-//	@Param			area		query		string	false	"Only the projects of one area (holding or asking for any of its resources), and those holding nothing yet"	Enums(cloud, workspaces, llm)
+//	@Param			area		query		string	false	"Only the projects of one area (holding or asking for any of its resources), and those holding nothing yet"	Enums(cloud, workspaces, llm, latex)
 //	@Success		200	{object}	tree.NodePage	"List of child nodes, with the total number of matches."
 //	@Failure		400	{object}	map[string]any	"Invalid filter."
 //	@Failure		401	{object}	map[string]any	"Unauthorized."

@@ -81,7 +81,7 @@ type Resource struct {
 	// before providers existed, and then it counts for every provider.
 	Provider string `json:"provider,omitempty"`
 
-	// Area is the concern the resource serves (AreaCloud, AreaWorkspaces, AreaLLM): the UI arranges projects and forms by it, and a project belongs to every area it holds more than zero of. Independent of the provider: the AI service carries out two areas. Empty means cloud for OpenStack's resources (see InArea); every other provider's resources name it.
+	// Area is the concern the resource serves (AreaCloud, AreaWorkspaces, AreaLLM, AreaLaTeX): the UI arranges projects and forms by it, and a project belongs to every area it holds more than zero of. Independent of the provider: the AI service carries out two areas. Empty means cloud for OpenStack's resources (see InArea); every other provider's resources name it.
 	Area string `json:"area,omitempty"`
 
 	// Window is the time window of a KindWindow resource (see Windows); empty
@@ -164,10 +164,12 @@ const (
 	AreaCloud      = "cloud"
 	AreaWorkspaces = "workspaces"
 	AreaLLM        = "llm"
+	// AreaLaTeX is LaTeX in the browser (Overleaf): whoever is a member of a project of it may use the service, with the compile time and the AI in the editor of their most generous project. Nothing is created anywhere: the Overleaf side reads the projects (GET /v1/areas/latex/projects).
+	AreaLaTeX = "latex"
 )
 
 // Areas are the areas in their display order.
-var Areas = []string{AreaCloud, AreaWorkspaces, AreaLLM}
+var Areas = []string{AreaCloud, AreaWorkspaces, AreaLLM, AreaLaTeX}
 
 // InArea is the resource's area: its own, or cloud for OpenStack's (the catalogue of the portal has no field for it, and OpenStack serves nothing else).
 func (m Resource) InArea() string {

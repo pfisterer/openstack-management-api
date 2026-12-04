@@ -118,6 +118,7 @@
           },
           "additionalProperties": false
         },
+        "serviceReadTokens": { "type": "string" },
         "notify": {
           "type": "object",
           "properties": {
@@ -332,7 +333,7 @@
                   "properties": {
                     "id": { "type": "string", "minLength": 1 },
                     "name": { "type": "string", "minLength": 1 },
-                    "area": { "enum": ["cloud", "workspaces", "llm"], "description": "The concern the resource serves; the UI arranges projects by it." },
+                    "area": { "enum": ["cloud", "workspaces", "llm", "latex"], "description": "The concern the resource serves; the UI arranges projects by it." },
                     "kind": { "enum": ["count", "window", "bool", "rate"] },
                     "window": { "enum": ["24h", "7d", "30d"] },
                     "group": { "type": "string" },

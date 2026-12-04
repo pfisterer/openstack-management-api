@@ -250,6 +250,13 @@ spec:
                   key: notify-token
             {{- end }}
             {{- end }}
+            # The tokens other services read the service routes with (GET /v1/areas/latex/projects); optional, so a Secret written before the key existed keeps the pod starting (the routes then answer 401).
+            - name: SERVICE_READ_TOKENS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: service-read-tokens
+                  optional: true
             {{- with .Values.openstackManagementApi.estimate }}
             {{- if .llmURL }}
             # The resource estimator's model for free-text descriptions (an OpenAI-compatible endpoint, the platform's LiteLLM); without it the description is off and the estimator still computes.

@@ -62,8 +62,10 @@ var routeDecisions = map[string]mcptest.Route{
 	"GET /v1/admin/catalog/:id":           {Omitted: "root admin operation; not offered to an agent"},
 	"PUT /v1/admin/catalog/:id":           {Omitted: "root admin operation; not offered to an agent"},
 	"POST /v1/admin/catalog/:id/withdraw": {Omitted: "root admin operation; not offered to an agent"},
-	"POST /v1/admin/catalog/:id/restore":  {Omitted: "root admin operation; not offered to an agent"},
-	"DELETE /v1/admin/catalog/:id":        {Omitted: "root admin operation; not offered to an agent"},
+
+	"GET /v1/areas/latex/projects":       {Omitted: "for services only (a service read token, SERVICE_READ_TOKENS): the Overleaf side reads who may use LaTeX; a person and their agent see their projects through list_my_projects"},
+	"POST /v1/admin/catalog/:id/restore": {Omitted: "root admin operation; not offered to an agent"},
+	"DELETE /v1/admin/catalog/:id":       {Omitted: "root admin operation; not offered to an agent"},
 }
 
 // registeredRoutes are the routes under /v1 as the router registers them, "METHOD /path". The handlers never run, so the config only has to make every group register: a token service, or /v1/tokens stays off.

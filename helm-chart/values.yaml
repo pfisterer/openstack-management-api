@@ -65,6 +65,9 @@ openstackManagementApi:
     url: ""
     token: ""
 
+  # Tokens other services read the service routes with (GET /v1/areas/latex/projects: the active LaTeX projects for the Overleaf side), "name=secret,name=secret", each secret at least 32 characters. Goes into the Secret (key service-read-tokens); with existingSecret it has to be there. Empty = the routes answer 401.
+  serviceReadTokens: ""
+
   # The resource estimator (Schätzhelfer, /v1/estimate). llmURL is an OpenAI-compatible base URL (the platform's LiteLLM, …/v1) for reading free-text descriptions; empty = descriptions off, the estimator still computes. The key goes into the Secret (key estimate-llm-api-key); with existingSecret it has to be there.
   estimate:
     llmURL: ""

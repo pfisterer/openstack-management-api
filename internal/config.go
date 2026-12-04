@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -566,38 +567,172 @@ func loadServiceReadTokens() (map[string]string, error) {
 	return out, nil
 }
 
-// redactedConfig is the configuration as it may be logged: every secret replaced by whether it is set (redact.Secret: "set", or "" when unset), nothing of the value itself; the DSN keeps host, user and database so a broken connection can still be told from the log.
-func redactedConfig(appConfig AppConfiguration) AppConfiguration {
-	appConfig.Openstack.ApplicationCredentialSecret = redact.Secret(appConfig.Openstack.ApplicationCredentialSecret)
-	appConfig.Openstack.Password = redact.Secret(appConfig.Openstack.Password)
-	appConfig.RoleProvider.APIToken = redact.Secret(appConfig.RoleProvider.APIToken)
-	appConfig.AIaaS.Token = redact.Secret(appConfig.AIaaS.Token)
-	appConfig.Estimate.LLMAPIKey = redact.Secret(appConfig.Estimate.LLMAPIKey)
-	appConfig.Assistant.LLMAPIKey = redact.Secret(appConfig.Assistant.LLMAPIKey)
-	appConfig.Storage.ConnectionString = redact.ConnString(appConfig.Storage.ConnectionString)
-	return appConfig
+// startupConfig is the configuration as the startup log shows it: an allowlist. Only the fields named here go out, so a secret added to AppConfiguration later stays out of the log until somebody deliberately adds it here. Secrets appear as whether they are set (redact.Secret: "set" or ""), never with any part of their value; the database as user@host:port/db (dsnSummary), without the password; lists of tokens (root admins, feature gates, service read tokens) and catalogues as counts or names only, since tokens name people. Logs end up in Loki, readable far beyond the people who may know a secret.
+func startupConfig(c AppConfiguration) map[string]any {
+	gates := slices.Sorted(maps.Keys(c.FeatureGates))
+	services := slices.Sorted(maps.Keys(c.ServiceReadTokens))
+	providerResources := make([]string, 0, len(c.ProviderResources))
+	for _, r := range c.ProviderResources {
+		providerResources = append(providerResources, r.ID)
+	}
+	return map[string]any{
+		"dev_mode":        c.DevMode,
+		"migrate_dry_run": c.MigrateDryRun,
+		"storage": map[string]any{
+			"type":          c.Storage.Type,
+			"database":      dsnSummary(c.Storage.ConnectionString),
+			"add_mock_data": c.Storage.AddMockData,
+		},
+		"openstack": map[string]any{
+			"auth_url":                      c.Openstack.AuthURL,
+			"application_credential_id":     c.Openstack.ApplicationCredentialID,
+			"application_credential_secret": redact.Secret(c.Openstack.ApplicationCredentialSecret),
+			"username":                      c.Openstack.Username,
+			"password":                      redact.Secret(c.Openstack.Password),
+			"user_domain_name":              c.Openstack.UserDomainName,
+			"system_scope":                  c.Openstack.SystemScope,
+			"domain_name":                   c.Openstack.DomainName,
+			"project_name":                  c.Openstack.ProjectName,
+			"project_domain_name":           c.Openstack.ProjectDomainName,
+			"project_id":                    c.Openstack.ProjectID,
+			"region":                        c.Openstack.Region,
+			"insecure":                      c.Openstack.Insecure,
+			"federated_provisioning":        c.Openstack.FederatedProvisioning,
+			"federated_idp_id":              c.Openstack.FederatedIdPID,
+			"federated_protocol_id":         c.Openstack.FederatedProtocolID,
+			"federated_domain_id":           c.Openstack.FederatedDomainID,
+		},
+		"reconciler": map[string]any{
+			"enabled":                      c.Reconciler.Enabled,
+			"interval_seconds":             c.Reconciler.IntervalSeconds,
+			"dry_run":                      c.Reconciler.DryRun,
+			"scope_parent_id":              c.Reconciler.ScopeParentID,
+			"scope_parent_name":            c.Reconciler.ScopeParentName,
+			"group_prefix":                 c.Reconciler.GroupPrefix,
+			"released_archive":             c.Reconciler.ReleasedArchive,
+			"released_delete":              c.Reconciler.ReleasedDelete,
+			"released_delete_grace_days":   c.Reconciler.ReleasedDeleteGraceDays,
+			"purge_dns_and_object_storage": c.Reconciler.PurgeDNSAndObjectStorage,
+			"purge_skip_stages":            c.Reconciler.PurgeSkipStages,
+			"delete_orphaned_users":        c.Reconciler.DeleteOrphanedUsers,
+			"usage_enabled":                c.Reconciler.UsageEnabled,
+			"usage_backfill_days":          c.Reconciler.UsageBackfillDays,
+			"usage_public_networks":        c.Reconciler.UsagePublicNetworks,
+		},
+		"web_server": map[string]any{
+			"dummy_auth":                    c.WebServer.DummyAuth,
+			"oidc_issuer_url":               c.WebServer.OIDCIssuerURL,
+			"oidc_client_id":                c.WebServer.OIDCClientID,
+			"oidc_jwks_url":                 c.WebServer.OIDCJWKSURL,
+			"gin_bind_string":               c.WebServer.GinBindString,
+			"metrics_bind":                  c.WebServer.MetricsBind,
+			"cors_allowed_origins":          c.WebServer.CORSAllowedOrigins,
+			"api_token_ttl_hours":           c.WebServer.APITokenTTLHours,
+			"api_token_allow_never_expires": c.WebServer.APITokenAllowNeverExpires,
+			"api_token_max_ttl_hours":       c.WebServer.APITokenMaxTTLHours,
+			"openstack_dashboard_url":       c.WebServer.OpenstackDashboardURL,
+		},
+		"role_provider": map[string]any{
+			"type":      c.RoleProvider.Type,
+			"url":       c.RoleProvider.URL,
+			"api_token": redact.Secret(c.RoleProvider.APIToken),
+		},
+		"root_admin_tokens":    len(c.RootAdminTokens),
+		"service_read_tokens":  services,
+		"feature_gates":        gates,
+		"resource_definitions": len(c.ProjectDefinitions),
+		"provider_resources":   providerResources,
+		"aiaas": map[string]any{
+			"url":                    c.AIaaS.URL,
+			"token":                  redact.Secret(c.AIaaS.Token),
+			"interval_seconds":       c.AIaaS.IntervalSeconds,
+			"class_interval_seconds": c.AIaaS.ClassIntervalSeconds,
+			"delete_grace_days":      c.AIaaS.DeleteGraceDays,
+		},
+		"service_timeout_seconds":    c.ServiceTimeoutSeconds,
+		"max_authorized_users":       c.MaxAuthorizedUsers,
+		"max_authorized_users_other": c.MaxAuthorizedUsersOther,
+		"max_projects_per_owner":     c.MaxProjectsPerOwner,
+		"charge_os_in_use":           c.ChargeOSInUse,
+		"charge_released":            c.ChargeReleased,
+		"charge_archived":            c.ChargeArchived,
+		"usage_prices":               c.UsagePrices.Valid(),
+		"notify": map[string]any{
+			"url":   c.Notify.URL,
+			"token": redact.Secret(c.Notify.Token),
+		},
+		"expiry": map[string]any{
+			"ending_notice_days": c.Expiry.EndingNoticeDays,
+			"interval_minutes":   c.Expiry.IntervalMinutes,
+			"portal_url":         c.Expiry.PortalURL,
+		},
+		"estimate": map[string]any{
+			"profiles_file":       c.Estimate.ProfilesFile,
+			"llm_url":             c.Estimate.LLMURL,
+			"llm_api_key":         redact.Secret(c.Estimate.LLMAPIKey),
+			"llm_model":           c.Estimate.LLMModel,
+			"llm_timeout_seconds": c.Estimate.LLMTimeoutSeconds,
+		},
+		"assistant": map[string]any{
+			"llm_url":             c.Assistant.LLMURL,
+			"llm_api_key":         redact.Secret(c.Assistant.LLMAPIKey),
+			"llm_model":           c.Assistant.LLMModel,
+			"llm_timeout_seconds": c.Assistant.LLMTimeoutSeconds,
+			"timeout_seconds":     c.Assistant.TimeoutSeconds,
+			"max_steps":           c.Assistant.MaxSteps,
+			"max_tool_calls":      c.Assistant.MaxToolCalls,
+			"max_tokens":          c.Assistant.MaxTokens,
+			"questions_per_hour":  c.Assistant.QuestionsPerHour,
+			"concurrent":          c.Assistant.Concurrent,
+		},
+	}
 }
 
-func logAppConfig(appConfig AppConfiguration, log *zap.SugaredLogger) {
-	var appConfigJson []byte
-	var err error
-
-	appConfig = redactedConfig(appConfig)
-
-	if appConfig.DevMode {
-		appConfigJson, err = json.MarshalIndent(appConfig, "", "  ")
+// dsnSummary is a database connection string as the log may show it: user@host:port/db, nothing else (no password, no other parameter), both in the key-value form ("host=db user=x password=… dbname=y") and the URL form ("postgres://x:…@db:5432/y"). It reads the redacted form (redact.ConnString), so even a parsing mistake here cannot bring the password back. Empty stays empty; what does not parse is "(unparsable)".
+func dsnSummary(dsn string) string {
+	if strings.TrimSpace(dsn) == "" {
+		return ""
+	}
+	safe := redact.ConnString(dsn)
+	var user, host, port, db string
+	if strings.Contains(safe, "://") {
+		u, err := url.Parse(safe)
+		if err != nil {
+			return "(unparsable)"
+		}
+		user, host, port, db = u.User.Username(), u.Hostname(), u.Port(), strings.TrimPrefix(u.Path, "/")
 	} else {
-		// In production mode, we use a compact JSON format without indentation
-		appConfigJson, err = json.Marshal(appConfig)
+		for _, pair := range strings.Fields(safe) {
+			k, v, ok := strings.Cut(pair, "=")
+			if !ok {
+				continue
+			}
+			v = strings.Trim(v, "'")
+			switch strings.ToLower(k) {
+			case "user":
+				user = v
+			case "host":
+				host = v
+			case "port":
+				port = v
+			case "dbname":
+				db = v
+			}
+		}
 	}
-
-	//marshall the appConfig to JSON for logging
-	if err != nil {
-		log.Errorf("app.LogAppConfig: Failed to marshal appConfig to JSON: %v", err)
-		return
+	out := host
+	if user != "" {
+		out = user + "@" + out
 	}
+	if port != "" {
+		out += ":" + port
+	}
+	return out + "/" + db
+}
 
-	log.Infof("app.LogAppConfig: Application configuration: %s", appConfigJson)
+// logAppConfig writes the startup line of the configuration: the allowlist of startupConfig, nothing else.
+func logAppConfig(appConfig AppConfiguration, log *zap.SugaredLogger) {
+	log.Infow("Application configuration", "config", startupConfig(appConfig))
 }
 
 func validateConfig(config AppConfiguration) error {

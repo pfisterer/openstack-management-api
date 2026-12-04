@@ -174,6 +174,8 @@ Everything is environment variables; a `.env` in the working directory is loaded
 | `OPENSTACK_SYSTEM_SCOPE`, `OPENSTACK_DOMAIN_NAME`, `OPENSTACK_PROJECT_ID`, `OPENSTACK_PROJECT_NAME`, `OPENSTACK_PROJECT_DOMAIN_NAME` | — | Token scope for service-user auth, in that order of precedence (`OPENSTACK_SYSTEM_SCOPE=all`); falls back to `OS_*` |
 | `OPENSTACK_FEDERATED_PROVISIONING`, `OPENSTACK_FEDERATED_IDP_ID`, `_PROTOCOL_ID`, `_DOMAIN_ID` | `false`, `keycloak`, `openid`, `default` | Pre-seed federated accounts (see above) |
 
+At startup the service logs one line `Application configuration` built from an allowlist (`startupConfig` in [`internal/config.go`](internal/config.go)): a field appears only if it is named there, secrets (OpenStack password and application credential secret, role provider, AI service and notification tokens, LLM keys) only as `set` or empty, the database as `user@host:port/db` without the password, root admin tokens as a count, service read tokens and feature gates by name only. A new secret in the configuration therefore stays out of the log until it is added there deliberately.
+
 [`internal/config.go`](internal/config.go) has the complete list; the `RECONCILER_DEFAULT_*` network-quota defaults, which apply to the built-in catalogue only, are read in [`default_catalogue.go`](internal/provider/openstack/client/default_catalogue.go).
 
 ## Authentication

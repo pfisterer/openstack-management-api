@@ -67,7 +67,7 @@ func requireServiceToken(tokens map[string]string, log *zap.SugaredLogger) gin.H
 // latexAccess answers whether one person may use Overleaf, and with which settings, from the budgets they may request under.
 //
 //	@Summary		Overleaf access of one person (for the Overleaf side)
-//	@Description	Whether the person with the given tokens (their user token "user:<email>" and their groups, as the role provider resolves them; repeat token for each) may use Overleaf, and with which settings. A root admin always, with the catalogue's max and the AI. Anybody else by the approved budgets with an auto-approve policy that name them as eligible requester, i.e. what a request would get at once, without a decision: each with the limit that applies to it (inherited where the budget inherits its parent's limit; a key a budget's own limit does not name is 0), capped by the policy's per-requester limit where it has one (a missing key there is 0). Access when one of them grants latex-compile-seconds (above 0 or unlimited); compile_seconds is the most generous value, unlimited counting as the catalogue's max; ai when one of them grants latex-ai as well. Budgets where a request waits for a decision give no access. Without access compile_seconds is 0 and ai false. No LaTeX project is needed; the feature gate latex plays no part (it only hides the area in the portal). Only with a service read token (SERVICE_READ_TOKENS).
+//	@Description	Whether the person with the given tokens (their user token "user:<email>" and their groups, as the role provider resolves them; repeat token for each) may use Overleaf, and with which settings. A root admin always, with the catalogue's max (compile time and storage) and the AI. Anybody else by the approved budgets with an auto-approve policy that name them as eligible requester, i.e. what a request would get at once, without a decision: each with the limit that applies to it (inherited where the budget inherits its parent's limit; a key a budget's own limit does not name is 0), capped by the policy's per-requester limit where it has one (a missing key there is 0). Access when one of them grants latex-compile-seconds (above 0 or unlimited); compile_seconds is the most generous value, unlimited counting as the catalogue's max; ai when one of them grants latex-ai as well; storage_mb (MB) is the most generous value of latex-storage-mb over them, read the same way (a missing key is 0, unlimited is the catalogue's max), and does not decide access. Budgets where a request waits for a decision give no access. Without access compile_seconds and storage_mb are 0 and ai false. No LaTeX project is needed; the feature gate latex plays no part (it only hides the area in the portal). Only with a service read token (SERVICE_READ_TOKENS).
 //	@Tags			areas
 //	@Produce		json
 //	@Param			token	query		[]string	true	"The person's tokens (user:<email>, group:<name>); repeat for each"	collectionFormat(multi)
@@ -93,7 +93,7 @@ func latexAccess(cfg AreasConfig, log *zap.SugaredLogger) gin.HandlerFunc {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error", "code": "internal"})
 			return
 		}
-		log.Debugw("LaTeX access read", "service", c.GetString(serviceNameKey), "tokens", len(tokens), "access", out.Access, "compile_seconds", out.CompileSeconds, "ai", out.AI)
+		log.Debugw("LaTeX access read", "service", c.GetString(serviceNameKey), "tokens", len(tokens), "access", out.Access, "compile_seconds", out.CompileSeconds, "ai", out.AI, "storage_mb", out.StorageMB)
 		c.JSON(http.StatusOK, out)
 	}
 }

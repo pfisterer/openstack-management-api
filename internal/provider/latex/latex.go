@@ -1,4 +1,4 @@
-// Package latex is the provider of the area LaTeX (common.AreaLaTeX): LaTeX in the browser on the Overleaf service. It carries nothing out — nothing is created anywhere. Access comes from the budgets, not from projects: whoever an auto-approve budget grants the area at once (eligible requester, its effective limit capped by its per-requester limit) may use Overleaf, with the most generous compile time and the AI of those budgets, and root admins always; the Overleaf side asks per person through GET /v1/areas/latex/access (a service token of SERVICE_READ_TOKENS). The feature gate latex only hides the area in the portal. LaTeX projects are no longer created; for the ones that still exist the deprecated GET /v1/areas/latex/projects stays, and the provider does in the tree what every provider does there: mark its projects as carried out (a binding, so the portal does not show them as being set up), and remove a released project once its deletion is due.
+// Package latex is the provider of the area LaTeX (common.AreaLaTeX): LaTeX in the browser on the Overleaf service. It carries nothing out — nothing is created anywhere. Access comes from the budgets, not from projects: whoever an auto-approve budget grants the area at once (eligible requester, its effective limit capped by its per-requester limit) may use Overleaf, with the most generous compile time and storage and the AI of those budgets, and root admins always; the Overleaf side asks per person through GET /v1/areas/latex/access (a service token of SERVICE_READ_TOKENS). The feature gate latex only hides the area in the portal. LaTeX projects are no longer created; for the ones that still exist the deprecated GET /v1/areas/latex/projects stays, and the provider does in the tree what every provider does there: mark its projects as carried out (a binding, so the portal does not show them as being set up), and remove a released project once its deletion is due.
 package latex
 
 import (
@@ -24,12 +24,15 @@ const (
 	ResCompileSeconds = "latex-compile-seconds"
 	// ResAI is the AI assistant in the editor (kind bool: 1 on, 0 off).
 	ResAI = "latex-ai"
+	// ResStorageMB is how much a person may store in Overleaf, in MB (kind rate: an upper bound per person, never summed across budgets or projects).
+	ResStorageMB = "latex-storage-mb"
 )
 
 // The basic level: what a LaTeX project grants where it names no value (and what the catalogue presets).
 const (
 	DefaultCompileSeconds = 180
 	DefaultAI             = 1
+	DefaultStorageMB      = 1024
 )
 
 // Configured reports whether the catalogue has a resource of this provider: without one there are no LaTeX projects, and the provider stays out of /v1/config and the deletions.
@@ -75,7 +78,7 @@ func ProjectOf(n model.Node) Project {
 	return p
 }
 
-// Access is what one person may do in Overleaf (GET /v1/areas/latex/access): access at all, the longest compile run and the AI in the editor. No LaTeX project is needed: a budget that grants the area at once is enough.
+// Access is what one person may do in Overleaf (GET /v1/areas/latex/access): access at all, the longest compile run, the AI in the editor and the storage. No LaTeX project is needed: a budget that grants the area at once is enough.
 type Access struct {
 	// Access is true for a root admin, and for whoever an auto-approve budget grants latex-compile-seconds at once (above 0, or unlimited).
 	Access bool `json:"access"`
@@ -83,21 +86,25 @@ type Access struct {
 	CompileSeconds int `json:"compile_seconds"`
 	// AI is true when one of those budgets grants latex-ai at once as well, and always for a root admin. False without access.
 	AI bool `json:"ai"`
+	// StorageMB is how much the person may store, in MB: the most generous value of latex-storage-mb over those budgets, capped by each one's per-requester limit, read like CompileSeconds (a budget with a limit of its own that does not name it grants 0; unlimited (-1) counts as the catalogue's max, as it does for a root admin). It does not decide access: with access but no budget granting storage it is 0. 0 without access, and when the catalogue has no latex-storage-mb.
+	StorageMB int `json:"storage_mb"`
 }
 
-// AccessOf is a person's Access. budgets are the auto-approve budgets naming the person as eligible requester (tree.Service.AutoApproveBudgetsFor: each with the limit that applies to it, inherited ones included, and its available_resources); only what they grant without a decision counts, the way the portal's "Meine Ressourcen" reads "Sofort". A budget offers a resource when it is in its available_resources with a value above 0 or unlimited (a budget with a limit of its own has 0 of what it does not name; at the root an unnamed one is the whole catalogue). A policy with a per-requester limit caps that offer: its value for the resource (unlimited leaves the offer as it is, missing is 0, nothing at once); a pool policy (no per-requester limit) grants the budget's offer. rootAdmin gets the catalogue's max and the AI: the root grants nothing at once, and root admins run the service. A withdrawn resource, or none in the catalogue, grants nothing.
+// AccessOf is a person's Access. budgets are the auto-approve budgets naming the person as eligible requester (tree.Service.AutoApproveBudgetsFor: each with the limit that applies to it, inherited ones included, and its available_resources); only what they grant without a decision counts, the way the portal's "Meine Ressourcen" reads "Sofort". A budget offers a resource when it is in its available_resources with a value above 0 or unlimited (a budget with a limit of its own has 0 of what it does not name; at the root an unnamed one is the whole catalogue). A policy with a per-requester limit caps that offer: its value for the resource (unlimited leaves the offer as it is, missing is 0, nothing at once); a pool policy (no per-requester limit) grants the budget's offer. latex-storage-mb is read like latex-compile-seconds (the most generous value, capped the same way) but does not decide access. rootAdmin gets the catalogue's max (compile time and storage) and the AI: the root grants nothing at once, and root admins run the service. A withdrawn resource, or none in the catalogue, grants nothing.
 func AccessOf(budgets []model.Node, resources []common.Resource, rootAdmin bool) Access {
 	compile, ok := resourceByID(resources, ResCompileSeconds)
 	if !ok {
 		return Access{}
 	}
-	ceiling := compile.Max
-	if ceiling <= 0 {
-		ceiling = max(compile.Default, DefaultCompileSeconds)
-	}
+	ceiling := ceilingOf(compile, DefaultCompileSeconds)
 	_, withAI := resourceByID(resources, ResAI)
+	storage, withStorage := resourceByID(resources, ResStorageMB)
+	storageCeiling := 0
+	if withStorage {
+		storageCeiling = ceilingOf(storage, DefaultStorageMB)
+	}
 	if rootAdmin {
-		return Access{Access: true, CompileSeconds: ceiling, AI: withAI}
+		return Access{Access: true, CompileSeconds: ceiling, AI: withAI, StorageMB: storageCeiling}
 	}
 	var out Access
 	for _, b := range budgets {
@@ -117,7 +124,22 @@ func AccessOf(budgets []model.Node, resources []common.Resource, rootAdmin bool)
 			}
 		}
 	}
+	if withStorage {
+		for _, b := range budgets {
+			if mb, granted := grantedAtOnce(b, ResStorageMB, storageCeiling); granted {
+				out.StorageMB = max(out.StorageMB, mb)
+			}
+		}
+	}
 	return out
+}
+
+// ceilingOf is what unlimited (-1) stands for with resource r: its max in the catalogue, else its default but at least fallback.
+func ceilingOf(r common.Resource, fallback int) int {
+	if r.Max > 0 {
+		return r.Max
+	}
+	return max(r.Default, fallback)
 }
 
 // grantedAtOnce is what budget b grants of resource id without a decision: nothing without an auto-approve policy; else its offer (offeredValue), capped by the policy's per-requester limit where it has one.

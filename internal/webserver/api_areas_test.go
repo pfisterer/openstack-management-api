@@ -108,7 +108,7 @@ func TestLaTeXAccess(t *testing.T) {
 		LaTeXAccess: func(tokens common.TokenList) (latex.Access, error) {
 			asked = append(asked, tokens)
 			if slices.Contains(tokens, "group:root-admin") {
-				return latex.Access{Access: true, CompileSeconds: 600, AI: true}, nil
+				return latex.Access{Access: true, CompileSeconds: 600, AI: true, StorageMB: 10240}, nil
 			}
 			return latex.Access{}, nil
 		},
@@ -140,11 +140,11 @@ func TestLaTeXAccess(t *testing.T) {
 	}
 
 	rr := get("?token=user:p@x&token=group:course", good)
-	if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"access":false,"compile_seconds":0,"ai":false}` {
+	if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"access":false,"compile_seconds":0,"ai":false,"storage_mb":0}` {
 		t.Errorf("no access: %d %s", rr.Code, rr.Body)
 	}
 	rr = get("?token=user:Admin@X&token=GROUP:root-admin", good)
-	if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"access":true,"compile_seconds":600,"ai":true}` {
+	if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"access":true,"compile_seconds":600,"ai":true,"storage_mb":10240}` {
 		t.Errorf("access: %d %s", rr.Code, rr.Body)
 	}
 	if len(asked) != 2 || strings.Join(asked[1], ",") != "user:admin@x,group:root-admin" {

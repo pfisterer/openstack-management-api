@@ -63,7 +63,7 @@ var routeDecisions = map[string]mcptest.Route{
 	"PUT /v1/admin/catalog/:id":           {Omitted: "root admin operation; not offered to an agent"},
 	"POST /v1/admin/catalog/:id/withdraw": {Omitted: "root admin operation; not offered to an agent"},
 
-	"GET /v1/areas/latex/access":         {Omitted: "for services only (a service read token, SERVICE_READ_TOKENS): the Overleaf side asks whether one person may use LaTeX, from their budgets; a person sees what their budgets offer through list_eligible_budgets"},
+	"GET /v1/areas/latex/access":         {Omitted: "for services only (a service read token, SERVICE_READ_TOKENS): the Overleaf side asks whether one person may use LaTeX, from their auto-approve budgets; a person sees what their budgets offer through list_eligible_budgets"},
 	"GET /v1/areas/latex/projects":       {Omitted: "for services only (a service read token, SERVICE_READ_TOKENS): the Overleaf side reads who may use LaTeX; a person and their agent see their projects through list_my_projects"},
 	"POST /v1/admin/catalog/:id/restore": {Omitted: "root admin operation; not offered to an agent"},
 	"DELETE /v1/admin/catalog/:id":       {Omitted: "root admin operation; not offered to an agent"},

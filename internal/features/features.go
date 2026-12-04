@@ -1,6 +1,6 @@
 // Package features holds the feature gates: a new feature of the portal is shown to a small group first (e.g. on production), before everyone sees it.
 //
-// Gates hide, they do not protect. The UI asks GET /v1/config for the caller's gates and leaves out what is closed to them; the API behind a gated feature (REST and MCP) stays open to everyone who may use it otherwise. That is deliberate: a gate is for trying something out, not for access control, which belongs in the rules of the feature itself. One exception: the gate latex also decides the Overleaf access (GET /v1/areas/latex/access), since that service has no rule of its own beyond the budgets.
+// Gates hide, they do not protect. The UI asks GET /v1/config for the caller's gates and leaves out what is closed to them; the API behind a gated feature (REST and MCP) stays open to everyone who may use it otherwise. That is deliberate: a gate is for trying something out, not for access control, which belongs in the rules of the feature itself.
 //
 // Configuration (FEATURE_GATES, Helm value featureGates): a JSON object from gate name to the tokens it is open to, e.g. {"estimator": ["group:leiter-zwr"], "assistant": ["group:leiter-zwr"]}. A gate that is not named, or whose list contains "*", is open to everyone; an empty list closes it for everybody. Tokens are compared in canonical spelling against the caller's tokens (person and groups, as the role provider resolves them, so a group works exactly as in an admin scope).
 //
@@ -20,10 +20,10 @@ import (
 // Everyone, as the single entry of a gate's list, opens it for everybody.
 const Everyone = "*"
 
-// LaTeX is the gate of the area LaTeX. Unlike the others it does more than hide: GET /v1/areas/latex/access answers no access to whoever it is closed to, so Overleaf opens for everyone a budget offers it to only when the gate opens.
+// LaTeX is the gate of the area LaTeX: it hides the area in the portal, like every gate. Access to Overleaf itself does not ask it (GET /v1/areas/latex/access goes by the auto-approve budgets).
 const LaTeX = "latex"
 
-// Known are the gates this version knows: /v1/config answers for each of them, open unless configured otherwise. latex hides the area LaTeX in the portal and closes Overleaf (on production at first only for the root admins: budgets inheriting the root's limit would otherwise offer it).
+// Known are the gates this version knows: /v1/config answers for each of them, open unless configured otherwise. latex hides the area LaTeX in the portal (on production at first only for the root admins: budgets inheriting the root's limit would otherwise offer it).
 var Known = []string{"estimator", "assistant", LaTeX}
 
 // Gates maps a gate's name to the tokens it is open to (see the package comment).

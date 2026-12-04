@@ -2,6 +2,7 @@ package tree_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,44 +16,86 @@ import (
 	"github.com/pfisterer/openstack-management-api/internal/provider/latex"
 )
 
-// The Overleaf access over the real tree: the root offers LaTeX unlimited (-1). A budget inheriting the root's limit offers it through every level; a budget with a limit of its own that names no latex key offers nothing (a missing key is 0, a hard cap, never "take the parent's"), even right under the root.
-func TestLaTeXAccessOverTheTree(t *testing.T) {
-	catalog := common.StaticCatalog{{ID: "cores", Name: "Cores"}, {ID: latex.ResCompileSeconds, Provider: latex.Provider, Area: common.AreaLaTeX, Kind: common.KindRate, Default: 180, Max: 600}, {ID: latex.ResAI, Provider: latex.Provider, Area: common.AreaLaTeX, Kind: common.KindBool, Default: 1}}
-	svc := tree.NewService(nodestore.NewInMemoryStore(zap.NewNop().Sugar()), dev.NewMockRoleProvider(), catalog, rootTokens, 5*time.Second, common.DefaultMaxAuthorizedUsers, testAccounting, zap.NewNop().Sugar())
+var latexCatalog = common.StaticCatalog{{ID: "cores", Name: "Cores"}, {ID: latex.ResCompileSeconds, Provider: latex.Provider, Area: common.AreaLaTeX, Kind: common.KindRate, Default: 180, Max: 600}, {ID: latex.ResAI, Provider: latex.Provider, Area: common.AreaLaTeX, Kind: common.KindBool, Default: 1}}
+
+func latexSvc(t *testing.T) *tree.Service {
+	t.Helper()
+	svc := tree.NewService(nodestore.NewInMemoryStore(zap.NewNop().Sugar()), dev.NewMockRoleProvider(), latexCatalog, rootTokens, 5*time.Second, common.DefaultMaxAuthorizedUsers, testAccounting, zap.NewNop().Sugar())
 	if err := svc.Bootstrap(context.Background(), nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	root := mustGet(t, svc, model.RootNodeID)
-	if root.Limit[latex.ResCompileSeconds] != common.UnlimitedQuota {
+	return svc
+}
+
+// AutoApproveBudgetsFor: the approved budgets with an auto-approve policy naming a token as eligible requester, with the limit that applies (inherited through every level) and the scope; not the ones the person only manages, not the ones without auto-approve.
+func TestAutoApproveBudgetsFor(t *testing.T) {
+	svc := latexSvc(t)
+	site := mustCreate(t, svc, tree.CreateNodeRequest{ParentID: model.RootNodeID, Kind: model.KindBudget, Name: "Site", Limit: common.ProjectQuota{}, InheritsLimit: true})
+	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "Course", Limit: common.ProjectQuota{}, InheritsLimit: true, EligibleRequesters: common.TokenList{"group:course"}, AutoApprove: &model.AutoApprove{}})
+	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "Asked", Limit: cores(4), EligibleRequesters: common.TokenList{"group:course"}})
+	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "Managed", Limit: cores(4), AdminScope: common.TokenList{"group:course"}, AutoApprove: &model.AutoApprove{}})
+
+	got, err := svc.AutoApproveBudgetsFor(common.TokenList{"group:course"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name != "Course" {
+		t.Fatalf("budgets = %d (%v), want Course alone", len(got), got)
+	}
+	if got[0].Limit[latex.ResCompileSeconds] != common.UnlimitedQuota || !slices.Contains(got[0].AvailableResources, latex.ResCompileSeconds) {
+		t.Errorf("Course = %+v, want the root's -1 inherited over two levels, in scope", got[0])
+	}
+	if _, err := svc.AutoApproveBudgetsFor(nil); err == nil {
+		t.Error("no tokens accepted")
+	}
+	if !svc.IsRootAdmin(common.TokenList{"GROUP:root"}) || svc.IsRootAdmin(common.TokenList{"group:course"}) {
+		t.Error("IsRootAdmin")
+	}
+}
+
+// The Overleaf access over the real tree (root -1): only what an auto-approve budget grants at once counts.
+func TestLaTeXAccessOverTheTree(t *testing.T) {
+	svc := latexSvc(t)
+	if root := mustGet(t, svc, model.RootNodeID); root.Limit[latex.ResCompileSeconds] != common.UnlimitedQuota {
 		t.Fatalf("root limit = %v, want latex-compile-seconds -1", root.Limit)
 	}
 	site := mustCreate(t, svc, tree.CreateNodeRequest{ParentID: model.RootNodeID, Kind: model.KindBudget, Name: "Site", Limit: common.ProjectQuota{}, InheritsLimit: true})
-	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "Faculty", Limit: common.ProjectQuota{}, InheritsLimit: true, EligibleRequesters: common.TokenList{"group:faculty"}})
-	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "Studierende", Limit: cores(4), EligibleRequesters: common.TokenList{"group:students"}})
-	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: model.RootNodeID, Kind: model.KindBudget, Name: "Base", Limit: cores(4), EligibleRequesters: common.TokenList{"group:staff"}})
-	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "Thesis", Limit: common.ProjectQuota{latex.ResCompileSeconds: 240}, EligibleRequesters: common.TokenList{"group:thesis"}})
+	// Requests wait for a decision there, although LaTeX is inherited (-1): no access.
+	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "ZWR", Limit: common.ProjectQuota{}, InheritsLimit: true, EligibleRequesters: common.TokenList{"group:leiter"}})
+	// Auto-approve with a limit of its own without latex: nothing (a missing key is 0, not the parent's -1), even right under the root.
+	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "Studierende", Limit: cores(4), EligibleRequesters: common.TokenList{"group:students"}, AutoApprove: &model.AutoApprove{}})
+	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: model.RootNodeID, Kind: model.KindBudget, Name: "Base", Limit: cores(4), EligibleRequesters: common.TokenList{"group:staff"}, AutoApprove: &model.AutoApprove{}})
+	// Auto-approve with latex: a pool grants the budget's value; a per-requester limit caps it, and where it names no latex nothing is granted at once.
+	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "Thesis", Limit: common.ProjectQuota{latex.ResCompileSeconds: 240}, EligibleRequesters: common.TokenList{"group:thesis"}, AutoApprove: &model.AutoApprove{}})
+	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "Lab", Limit: common.ProjectQuota{"cores": 8, latex.ResCompileSeconds: 600, latex.ResAI: 1}, EligibleRequesters: common.TokenList{"group:lab"}, AutoApprove: &model.AutoApprove{PerRequesterLimit: common.ProjectQuota{"cores": 2, latex.ResCompileSeconds: 300, latex.ResAI: 1}}, AllowSubBudgetRequests: new(false)})
+	mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "Lab without latex share", Limit: common.ProjectQuota{"cores": 8, latex.ResCompileSeconds: 600}, EligibleRequesters: common.TokenList{"group:lab2"}, AutoApprove: &model.AutoApprove{PerRequesterLimit: common.ProjectQuota{"cores": 2}}, AllowSubBudgetRequests: new(false)})
 
 	access := func(tokens ...string) latex.Access {
 		t.Helper()
-		budgets, err := svc.BudgetsInReach(common.TokenList(tokens))
+		list := common.TokenList(tokens)
+		budgets, err := svc.AutoApproveBudgetsFor(list)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return latex.AccessOf(budgets, catalog)
+		return latex.AccessOf(budgets, latexCatalog, svc.IsRootAdmin(list))
 	}
-	if got := access("group:faculty"); got != (latex.Access{Access: true, CompileSeconds: 600, AI: true}) {
-		t.Errorf("inheriting the root's -1 over two levels: %+v, want access, 600 s, AI", got)
+	cases := []struct {
+		name   string
+		tokens []string
+		want   latex.Access
+	}{
+		{"approval required, latex inherited (-1)", []string{"group:leiter"}, latex.Access{}},
+		{"auto-approve without latex, under an inheriting budget", []string{"group:students"}, latex.Access{}},
+		{"auto-approve without latex, right under the root", []string{"group:staff"}, latex.Access{}},
+		{"auto-approve pool with latex", []string{"group:thesis"}, latex.Access{Access: true, CompileSeconds: 240}},
+		{"per-requester limit caps", []string{"group:lab"}, latex.Access{Access: true, CompileSeconds: 300, AI: true}},
+		{"per-requester limit without latex", []string{"group:lab2"}, latex.Access{}},
+		{"the max over several budgets", []string{"group:thesis", "group:lab", "group:students", "group:leiter"}, latex.Access{Access: true, CompileSeconds: 300, AI: true}},
+		{"root admin", []string{"user:root@x", "group:root"}, latex.Access{Access: true, CompileSeconds: 600, AI: true}},
 	}
-	if got := access("group:students"); got != (latex.Access{}) {
-		t.Errorf("own limit without a latex key, under an inheriting budget: %+v, want no access", got)
-	}
-	if got := access("group:staff"); got != (latex.Access{}) {
-		t.Errorf("own limit without a latex key, right under the root (-1): %+v, want no access", got)
-	}
-	if got := access("group:thesis"); got != (latex.Access{Access: true, CompileSeconds: 240}) {
-		t.Errorf("own limit with 240 s and no AI key: %+v, want 240 s without AI", got)
-	}
-	if got := access("group:root"); got != (latex.Access{Access: true, CompileSeconds: 600, AI: true}) {
-		t.Errorf("root admins (managers of the root): %+v, want access through the root", got)
+	for _, c := range cases {
+		if got := access(c.tokens...); got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
 	}
 }

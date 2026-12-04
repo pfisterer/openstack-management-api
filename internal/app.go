@@ -534,7 +534,6 @@ func RunApplication() {
 			ServiceReadTokens: config.ServiceReadTokens,
 			LaTeXProjects:     latexProjects(latexView),
 			LaTeXAccess:       latexAccess(latexView != nil, treeSvc, allResources),
-			Features:          config.FeatureGates,
 		},
 		AuthMiddleware:     authMiddleware,
 		CORSAllowedOrigins: config.WebServer.CORSAllowedOrigins,
@@ -561,17 +560,17 @@ func latexProjects(view *tree.ProviderSync) func(context.Context) ([]model.Node,
 	return func(ctx context.Context) ([]model.Node, error) { return view.Leaves(ctx, latex.Active) }
 }
 
-// latexAccess answers a person's Overleaf access from the budgets they may request under; nil (LaTeX not configured) answers the route with 503.
+// latexAccess answers a person's Overleaf access: root admins always, others by the auto-approve budgets they may request under; nil (LaTeX not configured) answers the route with 503.
 func latexAccess(configured bool, svc *tree.Service, catalog common.ResourceCatalog) func(common.TokenList) (latex.Access, error) {
 	if !configured {
 		return nil
 	}
 	return func(tokens common.TokenList) (latex.Access, error) {
-		budgets, err := svc.BudgetsInReach(tokens)
+		budgets, err := svc.AutoApproveBudgetsFor(tokens)
 		if err != nil {
 			return latex.Access{}, err
 		}
-		return latex.AccessOf(budgets, catalog.Resources()), nil
+		return latex.AccessOf(budgets, catalog.Resources(), svc.IsRootAdmin(tokens)), nil
 	}
 }
 

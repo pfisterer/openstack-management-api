@@ -1,4 +1,4 @@
-// Package latex is the provider of the area LaTeX (common.AreaLaTeX): LaTeX in the browser on the Overleaf service. It carries nothing out — nothing is created anywhere. Access comes from the budgets, not from projects: whoever may request under a budget offering the area (inherited limits count) may use Overleaf, with the most generous compile time and the AI of those budgets; the Overleaf side asks per person through GET /v1/areas/latex/access (a service token of SERVICE_READ_TOKENS), behind the feature gate latex. LaTeX projects are no longer created; for the ones that still exist the deprecated GET /v1/areas/latex/projects stays, and the provider does in the tree what every provider does there: mark its projects as carried out (a binding, so the portal does not show them as being set up), and remove a released project once its deletion is due.
+// Package latex is the provider of the area LaTeX (common.AreaLaTeX): LaTeX in the browser on the Overleaf service. It carries nothing out — nothing is created anywhere. Access comes from the budgets, not from projects: whoever an auto-approve budget grants the area at once (eligible requester, its effective limit capped by its per-requester limit) may use Overleaf, with the most generous compile time and the AI of those budgets, and root admins always; the Overleaf side asks per person through GET /v1/areas/latex/access (a service token of SERVICE_READ_TOKENS). The feature gate latex only hides the area in the portal. LaTeX projects are no longer created; for the ones that still exist the deprecated GET /v1/areas/latex/projects stays, and the provider does in the tree what every provider does there: mark its projects as carried out (a binding, so the portal does not show them as being set up), and remove a released project once its deletion is due.
 package latex
 
 import (
@@ -75,18 +75,18 @@ func ProjectOf(n model.Node) Project {
 	return p
 }
 
-// Access is what one person may do in Overleaf, from the budgets they may request under (GET /v1/areas/latex/access): access at all, the longest compile run and the AI in the editor. No LaTeX project is needed any more: a budget offering the area is enough.
+// Access is what one person may do in Overleaf (GET /v1/areas/latex/access): access at all, the longest compile run and the AI in the editor. No LaTeX project is needed: a budget that grants the area at once is enough.
 type Access struct {
-	// Access is true when a budget in reach offers latex-compile-seconds (a value above 0, or unlimited).
+	// Access is true for a root admin, and for whoever an auto-approve budget grants latex-compile-seconds at once (above 0, or unlimited).
 	Access bool `json:"access"`
-	// CompileSeconds is the most generous value over those budgets; unlimited (-1) counts as the catalogue's max. 0 without access.
+	// CompileSeconds is the most generous value over those budgets, capped by each one's per-requester limit; unlimited (-1) counts as the catalogue's max, as it does for a root admin. 0 without access.
 	CompileSeconds int `json:"compile_seconds"`
-	// AI is true when one of those budgets offers latex-ai as well. False without access.
+	// AI is true when one of those budgets grants latex-ai at once as well, and always for a root admin. False without access.
 	AI bool `json:"ai"`
 }
 
-// AccessOf is a person's Access from the budgets they may request under (tree.Service.BudgetsInReach: each with the limit that applies to it, inherited ones included, and its available_resources). A budget offers a resource the way the portal reads it under "Meine Ressourcen": in its available_resources (the root holds the whole catalogue, any other budget what its limit holds), with its value, unlimited or, at the root, unnamed taken as the catalogue's max. A withdrawn resource, or none in the catalogue, offers nothing.
-func AccessOf(budgets []model.Node, resources []common.Resource) Access {
+// AccessOf is a person's Access. budgets are the auto-approve budgets naming the person as eligible requester (tree.Service.AutoApproveBudgetsFor: each with the limit that applies to it, inherited ones included, and its available_resources); only what they grant without a decision counts, the way the portal's "Meine Ressourcen" reads "Sofort". A budget offers a resource when it is in its available_resources with a value above 0 or unlimited (a budget with a limit of its own has 0 of what it does not name; at the root an unnamed one is the whole catalogue). A policy with a per-requester limit caps that offer: its value for the resource (unlimited leaves the offer as it is, missing is 0, nothing at once); a pool policy (no per-requester limit) grants the budget's offer. rootAdmin gets the catalogue's max and the AI: the root grants nothing at once, and root admins run the service. A withdrawn resource, or none in the catalogue, grants nothing.
+func AccessOf(budgets []model.Node, resources []common.Resource, rootAdmin bool) Access {
 	compile, ok := resourceByID(resources, ResCompileSeconds)
 	if !ok {
 		return Access{}
@@ -95,9 +95,13 @@ func AccessOf(budgets []model.Node, resources []common.Resource) Access {
 	if ceiling <= 0 {
 		ceiling = max(compile.Default, DefaultCompileSeconds)
 	}
+	_, withAI := resourceByID(resources, ResAI)
+	if rootAdmin {
+		return Access{Access: true, CompileSeconds: ceiling, AI: withAI}
+	}
 	var out Access
 	for _, b := range budgets {
-		if secs, offered := offeredValue(b, ResCompileSeconds, ceiling); offered {
+		if secs, granted := grantedAtOnce(b, ResCompileSeconds, ceiling); granted {
 			out.Access = true
 			out.CompileSeconds = max(out.CompileSeconds, secs)
 		}
@@ -105,9 +109,9 @@ func AccessOf(budgets []model.Node, resources []common.Resource) Access {
 	if !out.Access {
 		return Access{}
 	}
-	if _, ok := resourceByID(resources, ResAI); ok {
+	if withAI {
 		for _, b := range budgets {
-			if _, offered := offeredValue(b, ResAI, 1); offered {
+			if _, granted := grantedAtOnce(b, ResAI, 1); granted {
 				out.AI = true
 				break
 			}
@@ -116,7 +120,25 @@ func AccessOf(budgets []model.Node, resources []common.Resource) Access {
 	return out
 }
 
-// offeredValue is what budget b offers of resource id: its value capped at ceiling, ceiling where it is unlimited (or, at the root, unnamed); offered is false when id is not in the budget's scope or its value is 0.
+// grantedAtOnce is what budget b grants of resource id without a decision: nothing without an auto-approve policy; else its offer (offeredValue), capped by the policy's per-requester limit where it has one.
+func grantedAtOnce(b model.Node, id string, ceiling int) (int, bool) {
+	if b.AutoApprove == nil {
+		return 0, false
+	}
+	v, offered := offeredValue(b, id, ceiling)
+	if !offered || b.AutoApprove.IsPool() {
+		return v, offered
+	}
+	switch p := b.AutoApprove.PerRequesterLimit[id]; {
+	case p == common.UnlimitedQuota:
+		return v, true
+	case p > 0:
+		return min(v, p), true
+	}
+	return 0, false
+}
+
+// offeredValue is what budget b offers of resource id: its value capped at ceiling, ceiling where it is unlimited (or, at the root only, unnamed); offered is false when id is not in the budget's scope or its value is 0.
 func offeredValue(b model.Node, id string, ceiling int) (int, bool) {
 	if !slices.Contains(b.AvailableResources, id) {
 		return 0, false
@@ -125,7 +147,7 @@ func offeredValue(b model.Node, id string, ceiling int) (int, bool) {
 	switch {
 	case v > 0:
 		return min(v, ceiling), true
-	case v == common.UnlimitedQuota || !named:
+	case v == common.UnlimitedQuota || (!named && b.ID == model.RootNodeID):
 		return ceiling, true
 	}
 	return 0, false

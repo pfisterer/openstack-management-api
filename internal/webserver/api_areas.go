@@ -12,7 +12,6 @@ import (
 
 	"github.com/pfisterer/openstack-management-api/internal/common"
 	"github.com/pfisterer/openstack-management-api/internal/core/model"
-	"github.com/pfisterer/openstack-management-api/internal/features"
 	"github.com/pfisterer/openstack-management-api/internal/identity"
 	"github.com/pfisterer/openstack-management-api/internal/provider/latex"
 )
@@ -23,10 +22,8 @@ type AreasConfig struct {
 	ServiceReadTokens map[string]string
 	// LaTeXProjects are the active projects of the area LaTeX (approved or with a change waiting); nil answers 503. Deprecated with GET /v1/areas/latex/projects.
 	LaTeXProjects func(ctx context.Context) ([]model.Node, error)
-	// LaTeXAccess is what a person with these tokens (canonical, not empty) may do in Overleaf by the budgets they may request under; nil answers 503.
+	// LaTeXAccess is what a person with these tokens (canonical, not empty) may do in Overleaf: root admins always, others by the auto-approve budgets they may request under; nil answers 503.
 	LaTeXAccess func(tokens common.TokenList) (latex.Access, error)
-	// Features are the feature gates (FEATURE_GATES): the access answer is no for whoever the gate latex is closed to.
-	Features features.Gates
 }
 
 // maxAccessTokens bounds the tokens one access question may name: a person has their user token and their groups, never thousands.
@@ -70,7 +67,7 @@ func requireServiceToken(tokens map[string]string, log *zap.SugaredLogger) gin.H
 // latexAccess answers whether one person may use Overleaf, and with which settings, from the budgets they may request under.
 //
 //	@Summary		Overleaf access of one person (for the Overleaf side)
-//	@Description	Whether the person with the given tokens (their user token "user:<email>" and their groups, as the role provider resolves them; repeat token for each) may use Overleaf, and with which settings. Behind the feature gate latex first: closed to the person, the answer is no access. Then the approved budgets the person may request under (eligible requester, or manager of the budget), each with the limit that applies to it, inherited ones included: access when one of them offers latex-compile-seconds (above 0 or unlimited); compile_seconds is the most generous value, unlimited counting as the catalogue's max; ai when one of them offers latex-ai as well. Without access compile_seconds is 0 and ai false. No LaTeX project is needed. Only with a service read token (SERVICE_READ_TOKENS).
+//	@Description	Whether the person with the given tokens (their user token "user:<email>" and their groups, as the role provider resolves them; repeat token for each) may use Overleaf, and with which settings. A root admin always, with the catalogue's max and the AI. Anybody else by the approved budgets with an auto-approve policy that name them as eligible requester, i.e. what a request would get at once, without a decision: each with the limit that applies to it (inherited where the budget inherits its parent's limit; a key a budget's own limit does not name is 0), capped by the policy's per-requester limit where it has one (a missing key there is 0). Access when one of them grants latex-compile-seconds (above 0 or unlimited); compile_seconds is the most generous value, unlimited counting as the catalogue's max; ai when one of them grants latex-ai as well. Budgets where a request waits for a decision give no access. Without access compile_seconds is 0 and ai false. No LaTeX project is needed; the feature gate latex plays no part (it only hides the area in the portal). Only with a service read token (SERVICE_READ_TOKENS).
 //	@Tags			areas
 //	@Produce		json
 //	@Param			token	query		[]string	true	"The person's tokens (user:<email>, group:<name>); repeat for each"	collectionFormat(multi)
@@ -88,11 +85,6 @@ func latexAccess(cfg AreasConfig, log *zap.SugaredLogger) gin.HandlerFunc {
 		tokens := common.CanonicalTokens(common.TokenList(c.QueryArray("token")))
 		if len(tokens) == 0 || len(tokens) > maxAccessTokens {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "name the person's tokens: token=user:<email>&token=group:<name>…", "code": "invalid_request"})
-			return
-		}
-		if !cfg.Features.Open(features.LaTeX, tokens) {
-			log.Debugw("LaTeX access: gate closed", "service", c.GetString(serviceNameKey), "tokens", len(tokens))
-			c.JSON(http.StatusOK, latex.Access{})
 			return
 		}
 		out, err := cfg.LaTeXAccess(tokens)

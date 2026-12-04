@@ -118,34 +118,46 @@ func TestPass(t *testing.T) {
 
 func TestAccessOf(t *testing.T) {
 	catalog := []common.Resource{{ID: "cores"}, {ID: ResCompileSeconds, Provider: Provider, Kind: common.KindRate, Default: 180, Max: 600}, {ID: ResAI, Provider: Provider, Kind: common.KindBool, Default: 1}}
-	budget := func(limit common.ProjectQuota, scope ...string) model.Node {
-		return model.Node{Kind: model.KindBudget, Limit: limit, AvailableResources: scope}
+	pool := &model.AutoApprove{}
+	budget := func(policy *model.AutoApprove, limit common.ProjectQuota, scope ...string) model.Node {
+		return model.Node{Kind: model.KindBudget, Limit: limit, AvailableResources: scope, AutoApprove: policy}
 	}
+	share := func(q common.ProjectQuota) *model.AutoApprove { return &model.AutoApprove{PerRequesterLimit: q} }
 	cases := []struct {
 		name    string
 		budgets []model.Node
 		want    Access
 	}{
 		{"no budget", nil, Access{}},
-		{"no latex offered", []model.Node{budget(common.ProjectQuota{"cores": 4}, "cores")}, Access{}},
-		{"0 is no offer", []model.Node{budget(common.ProjectQuota{ResCompileSeconds: 0, ResAI: 1}, ResAI)}, Access{}},
-		{"AI alone gives no access", []model.Node{budget(common.ProjectQuota{ResAI: 1}, ResAI)}, Access{}},
-		{"the most generous value, AI from any budget", []model.Node{budget(common.ProjectQuota{ResCompileSeconds: 120}, ResCompileSeconds), budget(common.ProjectQuota{ResCompileSeconds: 300, ResAI: 0}, ResCompileSeconds), budget(common.ProjectQuota{ResAI: 1}, ResAI)}, Access{Access: true, CompileSeconds: 300, AI: true}},
-		{"AI off everywhere", []model.Node{budget(common.ProjectQuota{ResCompileSeconds: 240, ResAI: 0}, ResCompileSeconds)}, Access{Access: true, CompileSeconds: 240}},
-		{"unlimited is the catalogue's max", []model.Node{budget(common.ProjectQuota{ResCompileSeconds: -1, ResAI: -1}, ResCompileSeconds, ResAI)}, Access{Access: true, CompileSeconds: 600, AI: true}},
-		{"above the max is capped", []model.Node{budget(common.ProjectQuota{ResCompileSeconds: 900}, ResCompileSeconds)}, Access{Access: true, CompileSeconds: 600}},
-		{"out of scope counts nothing", []model.Node{budget(common.ProjectQuota{ResCompileSeconds: 300})}, Access{}},
-		{"the root names nothing: the whole catalogue", []model.Node{budget(common.ProjectQuota{"cores": -1}, "cores", ResCompileSeconds, ResAI)}, Access{Access: true, CompileSeconds: 600, AI: true}},
+		{"no latex offered", []model.Node{budget(pool, common.ProjectQuota{"cores": 4}, "cores")}, Access{}},
+		{"no auto-approve", []model.Node{budget(nil, common.ProjectQuota{ResCompileSeconds: -1, ResAI: -1}, ResCompileSeconds, ResAI)}, Access{}},
+		{"0 is no offer", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 0, ResAI: 1}, ResAI)}, Access{}},
+		{"AI alone gives no access", []model.Node{budget(pool, common.ProjectQuota{ResAI: 1}, ResAI)}, Access{}},
+		{"the most generous value, AI from any budget", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 120}, ResCompileSeconds), budget(pool, common.ProjectQuota{ResCompileSeconds: 300, ResAI: 0}, ResCompileSeconds), budget(pool, common.ProjectQuota{ResAI: 1}, ResAI)}, Access{Access: true, CompileSeconds: 300, AI: true}},
+		{"unlimited is the catalogue's max", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: -1, ResAI: -1}, ResCompileSeconds, ResAI)}, Access{Access: true, CompileSeconds: 600, AI: true}},
+		{"above the max is capped", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 900}, ResCompileSeconds)}, Access{Access: true, CompileSeconds: 600}},
+		{"out of scope counts nothing", []model.Node{budget(pool, common.ProjectQuota{ResCompileSeconds: 300})}, Access{}},
+		{"unnamed counts only at the root", []model.Node{budget(pool, common.ProjectQuota{"cores": -1}, "cores", ResCompileSeconds)}, Access{}},
+		{"per-requester limit caps", []model.Node{budget(share(common.ProjectQuota{ResCompileSeconds: 200, ResAI: 1}), common.ProjectQuota{ResCompileSeconds: -1, ResAI: -1}, ResCompileSeconds, ResAI)}, Access{Access: true, CompileSeconds: 200, AI: true}},
+		{"per-requester limit unlimited", []model.Node{budget(share(common.ProjectQuota{ResCompileSeconds: -1}), common.ProjectQuota{ResCompileSeconds: 400, ResAI: 1}, ResCompileSeconds, ResAI)}, Access{Access: true, CompileSeconds: 400}},
+		{"per-requester limit without latex", []model.Node{budget(share(common.ProjectQuota{"cores": 2}), common.ProjectQuota{ResCompileSeconds: -1}, ResCompileSeconds)}, Access{}},
 	}
 	for _, c := range cases {
-		if got := AccessOf(c.budgets, catalog); got != c.want {
+		if got := AccessOf(c.budgets, catalog, false); got != c.want {
 			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
 		}
 	}
-	if got := AccessOf([]model.Node{budget(common.ProjectQuota{ResCompileSeconds: -1}, ResCompileSeconds)}, []common.Resource{{ID: "cores"}}); got != (Access{}) {
-		t.Errorf("without latex in the catalogue: %+v", got)
+	root := model.Node{ID: model.RootNodeID, Kind: model.KindBudget, Limit: common.ProjectQuota{"cores": -1}, AvailableResources: []string{"cores", ResCompileSeconds}, AutoApprove: pool}
+	if got := AccessOf([]model.Node{root}, catalog, false); got != (Access{Access: true, CompileSeconds: 600}) {
+		t.Errorf("the root naming nothing: %+v, want the whole catalogue", got)
 	}
-	if got := AccessOf([]model.Node{budget(common.ProjectQuota{ResCompileSeconds: -1}, ResCompileSeconds)}, []common.Resource{{ID: ResCompileSeconds, Kind: common.KindRate}}); got.CompileSeconds != DefaultCompileSeconds {
-		t.Errorf("catalogue without max: %+v, want the default %d", got, DefaultCompileSeconds)
+	if got := AccessOf(nil, catalog, true); got != (Access{Access: true, CompileSeconds: 600, AI: true}) {
+		t.Errorf("root admin: %+v", got)
+	}
+	if got := AccessOf(nil, []common.Resource{{ID: "cores"}}, true); got != (Access{}) {
+		t.Errorf("without latex in the catalogue, even a root admin: %+v", got)
+	}
+	if got := AccessOf(nil, []common.Resource{{ID: ResCompileSeconds, Kind: common.KindRate}}, true); got.CompileSeconds != DefaultCompileSeconds || got.AI {
+		t.Errorf("catalogue without max and without latex-ai: %+v, want the default %d, no AI", got, DefaultCompileSeconds)
 	}
 }

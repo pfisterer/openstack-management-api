@@ -20,8 +20,8 @@ import (
 // Everyone, as the single entry of a gate's list, opens it for everybody.
 const Everyone = "*"
 
-// Known are the gates this version knows: /v1/config answers for each of them, open unless configured otherwise.
-var Known = []string{"estimator", "assistant"}
+// Known are the gates this version knows: /v1/config answers for each of them, open unless configured otherwise. latex hides the area LaTeX in the portal (on production at first only for the root admins: budgets inheriting the root's limit would otherwise offer it).
+var Known = []string{"estimator", "assistant", "latex"}
 
 // Gates maps a gate's name to the tokens it is open to (see the package comment).
 type Gates map[string]common.TokenList

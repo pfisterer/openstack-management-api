@@ -38,7 +38,7 @@ func TestResolveRoleProviderType(t *testing.T) {
 
 // The startup log of the configuration is an allowlist: no secret, no part of one, and the database only as user@host:port/db. It used to show the first four characters and the length of the database password, later a redacted copy of the whole configuration.
 func TestStartupConfigLogHasNoSecret(t *testing.T) {
-	secrets := []string{"dbpa55-secret-value", "hunter2-very-secret", "appcred-secret-value", "rp-token-value", "aiaas-token-value", "notify-token-value", "estimate-llm-key-value", "assistant-llm-key-value", "overleaf-read-token-0123456789abcdef", "root-admin@example.org", "gated-person@example.org"}
+	secrets := []string{"dbpa55-secret-value", "hunter2-very-secret", "appcred-secret-value", "rp-token-value", "aiaas-token-value", "notify-token-value", "estimate-llm-key-value", "assistant-llm-key-value", "llm-webhook-secret-value", "overleaf-read-token-0123456789abcdef", "root-admin@example.org", "gated-person@example.org"}
 	var c AppConfiguration
 	c.Storage.Type = "postgres"
 	c.Storage.ConnectionString = "host=db.example port=5432 user=osmgt password='dbpa55-secret-value' dbname=osmgt sslmode=require"
@@ -49,6 +49,7 @@ func TestStartupConfigLogHasNoSecret(t *testing.T) {
 	c.Notify.Token = "notify-token-value"
 	c.Estimate.LLMAPIKey = "estimate-llm-key-value"
 	c.Assistant.LLMAPIKey = "assistant-llm-key-value"
+	c.LLMProjectWebhook = LLMProjectWebhookConfig{URLs: []string{"https://llm.example/hooks/project"}, Secret: "llm-webhook-secret-value"}
 	c.ServiceReadTokens = map[string]string{"overleaf-sync": "overleaf-read-token-0123456789abcdef"}
 	c.RootAdminTokens = common.TokenList{"user:root-admin@example.org"}
 	c.FeatureGates = features.Gates{"latex": common.TokenList{"user:gated-person@example.org"}}
@@ -78,7 +79,7 @@ func TestStartupConfigLogHasNoSecret(t *testing.T) {
 			t.Errorf("the startup log contains %q", s)
 		}
 	}
-	for _, want := range []string{`"database":"osmgt@db.example:5432/osmgt"`, `"password":"set"`, `"api_token":"set"`, `"token":"set"`, `"llm_api_key":"set"`, `"service_read_tokens":["overleaf-sync"]`, `"root_admin_tokens":1`, `"feature_gates":["latex"]`} {
+	for _, want := range []string{`"database":"osmgt@db.example:5432/osmgt"`, `"password":"set"`, `"api_token":"set"`, `"token":"set"`, `"llm_api_key":"set"`, `"service_read_tokens":["overleaf-sync"]`, `"root_admin_tokens":1`, `"feature_gates":["latex"]`, `"secret":"set"`} {
 		if !strings.Contains(line, want) {
 			t.Errorf("the startup log lacks %s: %s", want, line)
 		}

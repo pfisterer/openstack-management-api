@@ -231,6 +231,8 @@ type AppConfiguration struct {
 	UsagePrices *usage.Prices `json:"usage_prices,omitempty"`
 	// Notify is where events go (the notification service, pdns-bwcloud/notifications); no URL = none are sent, and expired allocations are only marked, never cut.
 	Notify NotifyConfig `json:"notify"`
+	// LLMProjectWebhook tells the LLM service that a project with resources of the area llm changed (package webhook).
+	LLMProjectWebhook LLMProjectWebhookConfig `json:"llm_project_webhook"`
 	// Expiry is how the ends of projects are followed up (tree.Expiry).
 	Expiry ExpiryConfig `json:"expiry"`
 	// Estimate is the resource estimator (package estimate): its profiles and the model that reads descriptions.
@@ -270,6 +272,12 @@ type AssistantConfig struct {
 type NotifyConfig struct {
 	URL   string `json:"url"`
 	Token string `json:"-"`
+}
+
+// LLMProjectWebhookConfig: LLM_PROJECT_WEBHOOK_URLS (comma-separated, each called as it is) and LLM_PROJECT_WEBHOOK_SECRET (sent as bearer token). No URL: nothing is called; a URL without a secret stops startup.
+type LLMProjectWebhookConfig struct {
+	URLs   []string `json:"urls"`
+	Secret string   `json:"-"`
 }
 
 // ExpiryConfig: EXPIRY_ENDING_NOTICE_DAYS (14) before a project's end its people are told, EXPIRY_INTERVAL_MINUTES (60) between sweeps, PORTAL_URL for links in notifications.
@@ -402,6 +410,10 @@ func loadAppConfiguration() (AppConfiguration, error) {
 		Notify: NotifyConfig{
 			URL:   envconf.String("NOTIFY_URL", ""),
 			Token: envconf.String("NOTIFY_TOKEN", ""),
+		},
+		LLMProjectWebhook: LLMProjectWebhookConfig{
+			URLs:   envconf.StringSlice("LLM_PROJECT_WEBHOOK_URLS", []string{}),
+			Secret: envconf.String("LLM_PROJECT_WEBHOOK_SECRET", ""),
 		},
 		Expiry: ExpiryConfig{
 			EndingNoticeDays: envconf.Int("EXPIRY_ENDING_NOTICE_DAYS", 14),
@@ -672,6 +684,10 @@ func startupConfig(c AppConfiguration) map[string]any {
 		"notify": map[string]any{
 			"url":   c.Notify.URL,
 			"token": redact.Secret(c.Notify.Token),
+		},
+		"llm_project_webhook": map[string]any{
+			"urls":   c.LLMProjectWebhook.URLs,
+			"secret": redact.Secret(c.LLMProjectWebhook.Secret),
 		},
 		"expiry": map[string]any{
 			"ending_notice_days": c.Expiry.EndingNoticeDays,

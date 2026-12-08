@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/pfisterer/openstack-management-api/internal/common"
 	"github.com/pfisterer/openstack-management-api/internal/core/model"
@@ -37,6 +38,8 @@ type signallingStore struct {
 	changed func()
 	// budgetChanged is called after a write of a budget, for the hook "always the maximum" (RunFollowMaxLoop); nil calls nothing.
 	budgetChanged func()
+	// projectWritten is called after a write of a project with its status and limit before (known false for UpsertNode, which does not read them) and the project as written, for the project webhook (Service.projectWritten); nil calls nothing.
+	projectWritten func(beforeStatus string, beforeLimit common.ProjectQuota, known bool, after model.Node)
 }
 
 // budgetWritten calls budgetChanged for a budget.
@@ -94,6 +97,9 @@ func (s signallingStore) UpsertNode(ctx context.Context, n model.Node) error {
 	if err == nil {
 		s.changed()
 		s.budgetWritten(n.Kind)
+		if n.Kind == model.KindProject && s.projectWritten != nil {
+			s.projectWritten("", nil, false, n)
+		}
 	}
 	return internal(err)
 }
@@ -109,15 +115,19 @@ func (s signallingStore) DeleteNodes(ctx context.Context, ids []string) error {
 // UpdateNode passes on what fn returned as it is: that is the operation's own verdict on the node (a conflict, a validation error), not a failure of the store.
 func (s signallingStore) UpdateNode(ctx context.Context, id string, fn func(n *model.Node) error) (bool, error) {
 	var fnErr error
-	var kind string
+	var before, after model.Node
 	wrote, err := s.Store.UpdateNode(ctx, id, func(n *model.Node) error {
+		before = model.Node{Kind: n.Kind, Status: n.Status, Limit: maps.Clone(n.Limit)}
 		fnErr = fn(n)
-		kind = n.Kind
+		after = *n
 		return fnErr
 	})
 	if err == nil && wrote {
 		s.changed()
-		s.budgetWritten(kind)
+		s.budgetWritten(after.Kind)
+		if after.Kind == model.KindProject && s.projectWritten != nil {
+			s.projectWritten(before.Status, before.Limit, true, after)
+		}
 	}
 	if err != nil && (fnErr == nil || !errors.Is(err, fnErr)) {
 		err = internal(err)

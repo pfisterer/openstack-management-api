@@ -65,6 +65,11 @@ openstackManagementApi:
     url: ""
     token: ""
 
+  # "Project changed" for the LLM service (llm-management-api): after a project with resources of the area llm starts, changes or is deleted, each URL is called (POST, as given, {"project_id", "kind": created|changed|deleted, "source"}) with the secret as bearer token, in the background and tried again; failures are only logged. The secret goes into the Secret (key llm-project-webhook-secret); with existingSecret it has to be there. urls empty = nothing is called.
+  llmProjectWebhook:
+    urls: []
+    secret: ""
+
   # Tokens other services read the service routes with (GET /v1/areas/latex/access: whether a person may use Overleaf, from their budgets; the deprecated GET /v1/areas/latex/projects), "name=secret,name=secret", each secret at least 32 characters. Goes into the Secret (key service-read-tokens); with existingSecret it has to be there. Empty = the routes answer 401.
   serviceReadTokens: ""
 

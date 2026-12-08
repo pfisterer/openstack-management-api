@@ -127,6 +127,14 @@
           },
           "additionalProperties": false
         },
+        "llmProjectWebhook": {
+          "type": "object",
+          "properties": {
+            "urls": { "type": "array", "items": { "type": "string", "pattern": "^https?://" } },
+            "secret": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
         "expiry": {
           "type": "object",
           "properties": {

@@ -17,6 +17,7 @@ import (
 	"github.com/pfisterer/openstack-management-api/internal/core/roles"
 	"github.com/pfisterer/openstack-management-api/internal/identity"
 	"github.com/pfisterer/openstack-management-api/internal/notify"
+	"github.com/pfisterer/openstack-management-api/internal/webhook"
 	"gorm.io/gorm"
 
 	"github.com/gin-gonic/gin"
@@ -321,6 +322,12 @@ func RunApplication() {
 		logger.Fatal("NOTIFY_URL is set but NOTIFY_TOKEN is not")
 	}
 	treeSvc.SetNotifier(notify.New(ctx, config.Notify.URL, config.Notify.Token, logger))
+	// "Project changed" for the LLM service; without LLM_PROJECT_WEBHOOK_URLS none.
+	if len(config.LLMProjectWebhook.URLs) > 0 && config.LLMProjectWebhook.Secret == "" {
+		logger.Fatal("LLM_PROJECT_WEBHOOK_URLS is set but LLM_PROJECT_WEBHOOK_SECRET is not")
+	}
+	treeSvc.SetProjectWebhook(webhook.New(ctx, config.LLMProjectWebhook.URLs, config.LLMProjectWebhook.Secret, logger))
+	logger.Infow("Project webhook", "urls", config.LLMProjectWebhook.URLs)
 	logger.Infow("Ends of projects", "notifications", config.Notify.URL != "", "ending_notice_days", config.Expiry.EndingNoticeDays)
 	go treeSvc.RunExpiryLoop(ctx, time.Duration(config.Expiry.IntervalMinutes)*time.Minute)
 	// The hook "always the maximum" follows every budget change at once; the interval catches what changes in the role provider (who is eligible).

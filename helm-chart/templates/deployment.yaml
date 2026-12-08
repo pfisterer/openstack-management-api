@@ -250,6 +250,18 @@ spec:
                   key: notify-token
             {{- end }}
             {{- end }}
+            {{- with .Values.openstackManagementApi.llmProjectWebhook }}
+            {{- if .urls }}
+            # "Project changed" for the LLM service: called after a project with resources of the area llm starts, changes or is deleted.
+            - name: LLM_PROJECT_WEBHOOK_URLS
+              value: {{ join "," .urls | quote }}
+            - name: LLM_PROJECT_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: llm-project-webhook-secret
+            {{- end }}
+            {{- end }}
             # The tokens other services read the service routes with (GET /v1/areas/latex/access, the deprecated GET /v1/areas/latex/projects); optional, so a Secret written before the key existed keeps the pod starting (the routes then answer 401).
             - name: SERVICE_READ_TOKENS
               valueFrom:

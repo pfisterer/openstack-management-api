@@ -13,6 +13,7 @@ import (
 
 	"github.com/pfisterer/openstack-management-api/internal/common"
 	"github.com/pfisterer/openstack-management-api/internal/notify"
+	"github.com/pfisterer/openstack-management-api/internal/webhook"
 	"go.uber.org/zap"
 )
 
@@ -76,6 +77,8 @@ type Service struct {
 
 	// notifier sends events to the notification service (notify.Nop without one).
 	notifier notify.Notifier
+	// projectHook tells other services that a project with resources of the area llm changed (webhook.Nop without receivers, SetProjectWebhook).
+	projectHook webhook.Notifier
 	// expiry is how expired allocations are followed up (SetExpiry).
 	expiry Expiry
 
@@ -148,11 +151,12 @@ func NewService(store nodestore.Store, roles roles.Provider, resources []common.
 		accounting:          accounting,
 		clock:               time.Now,
 		notifier:            notify.Nop{},
+		projectHook:         webhook.Nop{},
 		expiry:              DefaultExpiry,
 		log:                 log,
 		budgetChanges:       make(chan struct{}, 1),
 	}
-	s.store = signallingStore{Store: store, changed: s.signalChange, budgetChanged: s.signalBudgetChange}
+	s.store = signallingStore{Store: store, changed: s.signalChange, budgetChanged: s.signalBudgetChange, projectWritten: s.projectWritten}
 	return s
 }
 

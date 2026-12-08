@@ -27,7 +27,9 @@ type Service struct {
 	// changes has one channel per ProviderSync handed out, so every provider hears of every change.
 	changesMu sync.Mutex
 	changes   []chan struct{}
-	roles     roles.Provider
+	// budgetChanges nudges the loop of the hook "always the maximum" (RunFollowMaxLoop) whenever a budget is written.
+	budgetChanges chan struct{}
+	roles         roles.Provider
 	// ownerTokens caches people's tokens for the "owner in group" filter.
 	ownerTokens *tokenCache
 
@@ -146,8 +148,9 @@ func NewService(store nodestore.Store, roles roles.Provider, resources []common.
 		notifier:            notify.Nop{},
 		expiry:              DefaultExpiry,
 		log:                 log,
+		budgetChanges:       make(chan struct{}, 1),
 	}
-	s.store = signallingStore{Store: store, changed: s.signalChange}
+	s.store = signallingStore{Store: store, changed: s.signalChange, budgetChanged: s.signalBudgetChange}
 	return s
 }
 

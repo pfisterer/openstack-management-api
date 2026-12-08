@@ -164,19 +164,20 @@ func (s *Service) createProject(req CreateNodeRequest, actor model.Actor, userEm
 
 	now := s.now().UTC().Format(time.RFC3339)
 	project := model.Node{
-		ID:              "p_" + uuid.New().String(),
-		Kind:            model.KindProject,
-		Status:          model.StatusPending,
-		Name:            name,
-		Reason:          req.Reason,
-		Owner:           owner,
-		AuthorizedUsers: members,
-		AdminScope:      adminScope,
-		StartWhen:       cmpOr(req.StartWhen, model.StartNow),
-		Limit:           common.ProjectQuota{},
-		TerminationDate: end,
-		CreatedBy:       userEmail,
-		CreatedAt:       now,
+		ID:                   "p_" + uuid.New().String(),
+		Kind:                 model.KindProject,
+		Status:               model.StatusPending,
+		Name:                 name,
+		Reason:               req.Reason,
+		Owner:                owner,
+		AuthorizedUsers:      members,
+		AdminScope:           adminScope,
+		StartWhen:            cmpOr(req.StartWhen, model.StartNow),
+		FollowAutoApproveMax: req.FollowAutoApproveMax,
+		Limit:                common.ProjectQuota{},
+		TerminationDate:      end,
+		CreatedBy:            userEmail,
+		CreatedAt:            now,
 	}
 	created := model.NewHistoryEntry("created", actor, model.StatusPending)
 	created.Reason = new(req.Reason)
@@ -203,6 +204,14 @@ func (s *Service) createProject(req CreateNodeRequest, actor model.Actor, userEm
 	if err != nil {
 		undo()
 		return model.Node{}, err
+	}
+	if stored.FollowAutoApproveMax {
+		if _, err := s.followMaxProject(ctx, stored.ID); err != nil {
+			s.log.Warnw("hook always the maximum: first pass failed", "project", stored.ID, "error", err)
+		}
+		if again, err := s.loadNode(ctx, stored.ID); err == nil {
+			stored = again
+		}
 	}
 	for _, a := range allocs {
 		if slices.Contains(model.ManagedStatuses, a.Status) {
@@ -420,6 +429,9 @@ func (s *Service) createAllocation(req CreateNodeRequest, actor model.Actor, use
 	if err != nil {
 		return model.Node{}, err
 	}
+	if err := s.dropFollowMax(ctx, project.ID, actor); err != nil {
+		return model.Node{}, err
+	}
 	entry := model.NewHistoryEntry("allocation_added", actor, project.Status)
 	entry.AllocationFrom = &budget.ID
 	entry.LimitTo = new(maps.Clone(a.Limit))
@@ -490,6 +502,9 @@ func (s *Service) updateProject(ctx context.Context, current *model.Node, req Up
 	if req.AdminScope != nil {
 		updated.AdminScope = *req.AdminScope
 	}
+	if req.FollowAutoApproveMax != nil {
+		updated.FollowAutoApproveMax = *req.FollowAutoApproveMax
+	}
 	updated.History = append(slices.Clone(current.History), entry)
 	if err := s.store.UpsertNode(ctx, updated); err != nil {
 		return model.Node{}, fmt.Errorf("persist node: %w", err)
@@ -497,6 +512,15 @@ func (s *Service) updateProject(ctx context.Context, current *model.Node, req Up
 	if updated.Name != current.Name {
 		if err := s.syncAllocations(ctx, updated); err != nil {
 			return model.Node{}, err
+		}
+	}
+	if updated.FollowAutoApproveMax && !current.FollowAutoApproveMax {
+		// Switched on, it follows at once; what cannot be read now (the role provider) follows with the next pass.
+		if _, err := s.followMaxProject(ctx, updated.ID); err != nil {
+			s.log.Warnw("hook always the maximum: first pass failed", "project", updated.ID, "error", err)
+		}
+		if stored, err := s.loadNode(ctx, updated.ID); err == nil {
+			updated = *stored
 		}
 	}
 	out, err := s.attachUsage(ctx, []model.Node{updated}, userTokens)

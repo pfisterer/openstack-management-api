@@ -57,6 +57,9 @@ var storedGerman = []string{
 	"Ein anderer Teil der Anfrage wurde abgelehnt; die Anfrage wartete auf alles",
 	"Endet am %s; das Projekt wurde ohne diese Zuteilung verlängert",
 	"Das Projekt läuft ohne diese Zuteilung weiter; sie endet am %s",
+	"Haken „immer das Maximum“: folgt der Grenze je Person des Budgets",
+	"Haken „immer das Maximum“: das Budget gibt der Person nichts mehr",
+	"Haken „immer das Maximum“ aufgehoben: Mengen von Hand geändert",
 }
 
 var (

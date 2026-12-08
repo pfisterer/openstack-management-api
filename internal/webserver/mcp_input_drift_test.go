@@ -38,6 +38,7 @@ var toolInputContracts = []mcptest.Input{
 			"max_project_term_days":              "budget-only",
 			"inherits_limit":                     "budget-only",
 			"caps":                               "budget-only",
+			"follow_auto_approve_max":            "the hook changes allocations by itself from then on; switched on in the UI, where the person sees what it does",
 		},
 	},
 	{
@@ -52,6 +53,7 @@ var toolInputContracts = []mcptest.Input{
 			"project_id":                         "allocation-only",
 			"allow_requests_beyond_auto_approve": "defaults to allowed; a hard limit is a policy decision made in the UI",
 			"caps":                               "the caps of the providers (release times, local storage, batch jobs at the AI service) are set in the UI; without them the budgets above apply",
+			"follow_auto_approve_max":            "project-only",
 		},
 	},
 	{
@@ -96,6 +98,7 @@ var toolInputContracts = []mcptest.Input{
 			"limit":                              "resources change through request_project_change, which records a reason",
 			"termination_date":                   "not offered yet",
 			"inherits_limit":                     "hands a budget the whole limit above it; a manager decides that in the UI",
+			"follow_auto_approve_max":            "the hook changes allocations by itself from then on; switched on in the UI, where the person sees what it does",
 		},
 	},
 	{
@@ -120,6 +123,7 @@ var toolInputContracts = []mcptest.Input{
 			"inherits_limit":                     "budget-only",
 			"limit":                              "request_project_change",
 			"termination_date":                   "not offered yet",
+			"follow_auto_approve_max":            "the hook changes allocations by itself from then on; switched on in the UI, where the person sees what it does",
 		},
 	},
 }

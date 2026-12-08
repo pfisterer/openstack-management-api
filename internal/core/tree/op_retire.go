@@ -119,6 +119,9 @@ func (s *Service) endAllocation(ctx context.Context, alloc *model.Node, actor mo
 	if err := s.setAllocationStatus(ctx, alloc.ID, model.StatusEnded, "allocation_ended", actor, reason); err != nil {
 		return model.Node{}, err
 	}
+	if err := s.dropFollowMax(ctx, project.ID, actor); err != nil {
+		return model.Node{}, err
+	}
 	if _, err := s.refreshProject(ctx, project.ID, actor); err != nil {
 		return model.Node{}, err
 	}

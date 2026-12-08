@@ -104,6 +104,8 @@ const (
 	// OpenStack project on its next passes, whatever the grace period says, and
 	// then removes the leaf.
 	FlagDeleteRequested = "delete_requested"
+	// FlagFollowMax marks an allocation the hook "always the maximum" (Node.FollowAutoApproveMax) keeps: it follows the person's limit of its budget, and once the budget grants the owner nothing any more it gives its consumption back and ends.
+	FlagFollowMax = "follow_auto_approve_max"
 )
 
 // Well-known bootstrapped node IDs.
@@ -458,6 +460,8 @@ type Node struct {
 	WaitingKey string `json:"waiting_key,omitempty"`
 	// EndingNotified is, on a project, the end date project.ending was sent for.
 	EndingNotified string `json:"ending_notified,omitempty"`
+	// FollowAutoApproveMax is, on a project, the hook "always the maximum": the service keeps, from every budget whose auto-approve policy has a per-person limit and grants the owner, one allocation holding of each consumption resource (common.AccountingConsumption) the person's limit there, and follows when budgets appear or go and limits change, always as auto-approved (SyncFollowMax). Nothing else of the project is touched. Changing the amounts by hand (a change of an allocation's limit, adding or ending an allocation) takes it off.
+	FollowAutoApproveMax bool `json:"follow_auto_approve_max,omitempty"`
 
 	// Allocations is attached to API responses for projects (never persisted): its allocations, live ones first.
 	Allocations []Allocation `json:"allocations,omitempty"`

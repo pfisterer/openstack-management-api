@@ -291,6 +291,9 @@ func (s *Service) UpdateNode(id string, req UpdateNodeRequest, actor model.Actor
 	if current.IsProject() {
 		return s.updateProject(ctx, current, req, actor, userTokens)
 	}
+	if req.FollowAutoApproveMax != nil {
+		return model.Node{}, invalid("follow_auto_approve_max ist eine Einstellung von Projekten.", "follow_auto_approve_max is a setting of projects.")
+	}
 
 	// Which fields need whom is listed once, in updateFieldClass.
 	wantsPolicyEdit := req.policyEdit()
@@ -642,6 +645,9 @@ func (s *Service) requestChangeLocked(ctx context.Context, current *model.Node, 
 		if err := s.store.UpsertNode(ctx, updated); err != nil {
 			return model.Node{}, fmt.Errorf("persist node: %w", err)
 		}
+		if err := s.dropFollowMaxOn(ctx, project, req, actor); err != nil {
+			return model.Node{}, err
+		}
 		return s.afterAllocationChange(ctx, *current, updated, project, actor, userTokens)
 	}
 
@@ -732,6 +738,9 @@ func (s *Service) requestChangeLocked(ctx context.Context, current *model.Node, 
 	updated.WaitingKey = ""
 	if err := s.store.UpsertNode(ctx, updated); err != nil {
 		return model.Node{}, fmt.Errorf("persist node: %w", err)
+	}
+	if err := s.dropFollowMaxOn(ctx, project, req, actor); err != nil {
+		return model.Node{}, err
 	}
 	return s.afterAllocationChange(ctx, *current, updated, project, actor, userTokens)
 }

@@ -35,6 +35,15 @@ func (s *Service) signalChange() {
 type signallingStore struct {
 	nodestore.Store
 	changed func()
+	// budgetChanged is called after a write of a budget, for the hook "always the maximum" (RunFollowMaxLoop); nil calls nothing.
+	budgetChanged func()
+}
+
+// budgetWritten calls budgetChanged for a budget.
+func (s signallingStore) budgetWritten(kind string) {
+	if kind == model.KindBudget && s.budgetChanged != nil {
+		s.budgetChanged()
+	}
 }
 
 // internal marks a failure of the store itself as common.ErrInternal: the request was fine, the service was not. Wrapped here, where every store call of the service passes, so no operation can return a database error as if it were a validation message.
@@ -84,6 +93,7 @@ func (s signallingStore) UpsertNode(ctx context.Context, n model.Node) error {
 	err := s.Store.UpsertNode(ctx, n)
 	if err == nil {
 		s.changed()
+		s.budgetWritten(n.Kind)
 	}
 	return internal(err)
 }
@@ -99,12 +109,15 @@ func (s signallingStore) DeleteNodes(ctx context.Context, ids []string) error {
 // UpdateNode passes on what fn returned as it is: that is the operation's own verdict on the node (a conflict, a validation error), not a failure of the store.
 func (s signallingStore) UpdateNode(ctx context.Context, id string, fn func(n *model.Node) error) (bool, error) {
 	var fnErr error
+	var kind string
 	wrote, err := s.Store.UpdateNode(ctx, id, func(n *model.Node) error {
 		fnErr = fn(n)
+		kind = n.Kind
 		return fnErr
 	})
 	if err == nil && wrote {
 		s.changed()
+		s.budgetWritten(kind)
 	}
 	if err != nil && (fnErr == nil || !errors.Is(err, fnErr)) {
 		err = internal(err)

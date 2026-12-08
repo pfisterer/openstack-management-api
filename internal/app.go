@@ -47,6 +47,9 @@ import (
 // startupWait is how long the service tries to reach the OIDC provider's discovery at startup before it gives up.
 const startupWait = 60 * time.Second
 
+// followMaxInterval is how often the hook "always the maximum" runs without a budget change: who is eligible for a budget comes from the role provider, which tells nobody when it changes.
+const followMaxInterval = 15 * time.Minute
+
 // apiTokenPrefix is what tells this service's tokens apart from an OIDC bearer
 // token, and from another service's tokens. It matches the prefix the auth
 // middleware routes on.
@@ -297,6 +300,8 @@ func RunApplication() {
 	treeSvc.SetNotifier(notify.New(ctx, config.Notify.URL, config.Notify.Token, logger))
 	logger.Infow("Ends of projects", "notifications", config.Notify.URL != "", "ending_notice_days", config.Expiry.EndingNoticeDays)
 	go treeSvc.RunExpiryLoop(ctx, time.Duration(config.Expiry.IntervalMinutes)*time.Minute)
+	// The hook "always the maximum" follows every budget change at once; the interval catches what changes in the role provider (who is eligible).
+	go treeSvc.RunFollowMaxLoop(ctx, followMaxInterval)
 
 	// Setup Gin web server with configured dependencies.
 

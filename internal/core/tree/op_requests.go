@@ -52,6 +52,8 @@ type CreateNodeRequest struct {
 	Allocations []AllocationSpec `json:"allocations"`
 	// StartWhen says when a new project starts: "now" (default) as soon as one allocation is approved, "all" once every one is decided.
 	StartWhen string `json:"start_when" enums:"now,all"`
+	// FollowAutoApproveMax sets the hook "always the maximum" on a new project (Node.FollowAutoApproveMax).
+	FollowAutoApproveMax bool `json:"follow_auto_approve_max"`
 	// Allocation fields.
 	ProjectID string `json:"project_id"`
 	// Budget fields.
@@ -111,6 +113,8 @@ type UpdateNodeRequest struct {
 	// (Node.InheritsLimit). Switched on, Limit must be absent; switched off,
 	// the budget keeps the inherited values unless Limit sets others.
 	InheritsLimit *bool `json:"inherits_limit,omitempty"`
+	// FollowAutoApproveMax switches the hook "always the maximum" of a project on or off (Node.FollowAutoApproveMax), by its owner, its admins and whoever manages every budget paying for it, like its name. Switched on, the allocations follow at once. Projects only.
+	FollowAutoApproveMax *bool `json:"follow_auto_approve_max,omitempty"`
 }
 
 // ChangeNodeRequest proposes changes to a node. On an allocation a change that
@@ -244,6 +248,7 @@ var updateFieldClass = map[string]updateClass{
 	"TerminationDate":                updateCapacity,
 	"ClearTerminationDate":           updateCapacity,
 	"InheritsLimit":                  updateCapacity,
+	"FollowAutoApproveMax":           updateLabel,
 }
 
 // sentClasses reports which classes of field r sends.
@@ -258,7 +263,7 @@ func (r UpdateNodeRequest) sentClasses() map[updateClass]bool {
 	return out
 }
 
-// leafDirectEdit reports whether r touches nothing but the name and the admin scope — the direct edits a project leaf accepts. Neither costs anything, so neither goes through the approval cycle.
+// leafDirectEdit reports whether r touches nothing but the name, the admin scope and the hook "always the maximum" — the direct edits a project leaf accepts. None costs anything by itself (the hook asks only for what auto-approve grants anyway), so none goes through the approval cycle.
 func (r UpdateNodeRequest) leafDirectEdit() bool {
 	c := r.sentClasses()
 	return c[updateLabel] && len(c) == 1

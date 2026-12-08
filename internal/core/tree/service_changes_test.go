@@ -116,3 +116,36 @@ func TestDeletable_PerProvider(t *testing.T) {
 		t.Error("nobody deletes: nothing may be marked")
 	}
 }
+
+// Writing a budget nudges the hook "always the maximum"; writing a project or an allocation does not.
+func TestChanges_BudgetNudgesFollowMax(t *testing.T) {
+	ctx := context.Background()
+	log := zap.NewNop().Sugar()
+	svc := NewService(nodestore.NewInMemoryStore(log), nil, []common.Resource{{ID: "cores", Name: "Cores"}}, nil, time.Second, 0, Accounting{}, log)
+	nudged := func() bool {
+		select {
+		case <-svc.budgetChanges:
+			return true
+		default:
+			return false
+		}
+	}
+	if err := svc.store.UpsertNode(ctx, model.Node{ID: "p", Kind: model.KindProject, Status: model.StatusApproved}); err != nil {
+		t.Fatal(err)
+	}
+	if nudged() {
+		t.Fatal("a project nudged")
+	}
+	if err := svc.store.UpsertNode(ctx, model.Node{ID: "b", Kind: model.KindBudget, Status: model.StatusApproved}); err != nil {
+		t.Fatal(err)
+	}
+	if !nudged() {
+		t.Fatal("a new budget did not nudge")
+	}
+	if _, err := svc.store.UpdateNode(ctx, "b", func(n *model.Node) error { n.Name = "x"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !nudged() {
+		t.Fatal("a changed budget did not nudge")
+	}
+}

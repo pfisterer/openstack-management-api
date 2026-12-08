@@ -1,4 +1,4 @@
-// Package metrics is what GET /metrics shows (golib's promtext, the Prometheus text format by hand): the reconciler's last run and its counts, and the panics recovered in the background loops.
+// Package metrics is what GET /metrics shows (golib's promtext, the Prometheus text format by hand): the reconciler's last run and its counts, the figures of the budgets, and the panics recovered in the background loops.
 package metrics
 
 import (
@@ -84,4 +84,53 @@ func words(name string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// Budget is one budget's figure of one resource (tree.BudgetFigure): for a consumption resource what the projects below consumed in the window, for one accounted by allocation what is granted below it; Limit -1 is unlimited.
+type Budget struct {
+	BudgetID    string
+	Resource    string
+	Consumption bool
+	Value       int
+	Limit       int
+}
+
+// The budget families. Labels are the budget's id and the resource's id only: nothing about a person or a project, and no name that changes (a renamed budget keeps its series).
+const (
+	budgetConsumed         = "osmgt_budget_consumed"
+	budgetConsumptionLimit = "osmgt_budget_consumption_limit"
+	budgetGranted          = "osmgt_budget_granted"
+	budgetLimit            = "osmgt_budget_limit"
+	budgetFiguresFailed    = "osmgt_budget_figures_failed"
+)
+
+// WriteBudgets writes the budgets' figures: per budget and consumption resource what was consumed in the window and the limit (osmgt_budget_consumed, osmgt_budget_consumption_limit: warn at 0.8 of it, alarm at 1, when the projects below are stopped), per budget and resource accounted by allocation what is granted and the limit (osmgt_budget_granted, osmgt_budget_limit). An unlimited limit has no series, so a ratio is only formed where there is a limit. failed is written as osmgt_budget_figures_failed (1 when the tree could not be read; the other families are then empty).
+func WriteBudgets(w *promtext.Writer, budgets []Budget, failed bool) {
+	gauge(w, budgetFiguresFailed, "1 when the figures of the budgets could not be read at the last scrape (the log says why).", failed)
+	families := []struct {
+		name, help  string
+		consumption bool
+		limit       bool
+	}{
+		{budgetConsumed, "What the projects below the budget consumed in the current window of a resource accounted by consumption (e.g. llm-mtokens), in the resource's unit; a project paid by several budgets counts in proportion to its part of the limit.", true, false},
+		{budgetConsumptionLimit, "The budget's limit of a resource accounted by consumption: once consumed reaches it, every project below stops until the window moves on. No series when unlimited.", true, true},
+		{budgetGranted, "What is granted below the budget of a resource accounted by allocation (charged, as the budget's usage), in the resource's unit.", false, false},
+		{budgetLimit, "The budget's limit of a resource accounted by allocation. No series when unlimited.", false, true},
+	}
+	for _, f := range families {
+		w.Header(f.name, "gauge", f.help)
+		for _, b := range budgets {
+			if b.Consumption != f.consumption {
+				continue
+			}
+			v := b.Value
+			if f.limit {
+				if b.Limit < 0 {
+					continue
+				}
+				v = b.Limit
+			}
+			w.Sample(f.name, float64(v), "budget", b.BudgetID, "resource", b.Resource)
+		}
+	}
 }

@@ -33,6 +33,7 @@ import (
 	"github.com/pfisterer/openstack-management-api/internal/core/usage"
 	"github.com/pfisterer/openstack-management-api/internal/dev"
 	"github.com/pfisterer/openstack-management-api/internal/estimate"
+	"github.com/pfisterer/openstack-management-api/internal/metrics"
 	"github.com/pfisterer/openstack-management-api/internal/provider/aiaas"
 	"github.com/pfisterer/openstack-management-api/internal/provider/latex"
 	"github.com/pfisterer/openstack-management-api/internal/provider/openstack/catalog"
@@ -482,7 +483,7 @@ func RunApplication() {
 
 	// Prometheus metrics (the reconciler's last run and counts, the loops' panics): a listener of its own, no ingress points at it.
 	if bind := config.WebServer.MetricsBind; bind != "" {
-		metricsServer := &http.Server{Addr: bind, Handler: webserver.MetricsRouter(reconcilerAPI, config.Reconciler.Enabled), ReadHeaderTimeout: 10 * time.Second}
+		metricsServer := &http.Server{Addr: bind, Handler: webserver.MetricsRouter(reconcilerAPI, config.Reconciler.Enabled, budgetFigures(treeSvc, logger)), ReadHeaderTimeout: 10 * time.Second}
 		logger.Infow("Metrics listening", "address", bind)
 		go func() {
 			if err := metricsServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -550,6 +551,22 @@ func RunApplication() {
 	// The background work (expiry loop, syncers) ends with the process; what it was writing is in a transaction or retried on the next pass.
 	cancel()
 	logger.Info("Application completed successfully")
+}
+
+// budgetFigures reads the budgets' figures for the metrics; a failure is logged here, the page shows it as osmgt_budget_figures_failed.
+func budgetFigures(svc *tree.Service, log *zap.SugaredLogger) webserver.BudgetFigures {
+	return func(ctx context.Context) ([]metrics.Budget, error) {
+		figures, err := svc.BudgetFigures(ctx)
+		if err != nil {
+			log.Warnw("metrics: budget figures not read", "error", err)
+			return nil, err
+		}
+		out := make([]metrics.Budget, 0, len(figures))
+		for _, f := range figures {
+			out = append(out, metrics.Budget{BudgetID: f.BudgetID, Resource: f.Resource, Consumption: f.Consumption, Value: f.Value, Limit: f.Limit})
+		}
+		return out, nil
+	}
 }
 
 // latexProjects lists the active LaTeX projects through view; nil (LaTeX not configured) answers the route with 503.

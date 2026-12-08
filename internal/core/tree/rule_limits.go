@@ -155,13 +155,17 @@ func (s *Service) checkCapacity(ctx context.Context, ancestors []model.Node, add
 		if id, ok := shortfall(addLimit, ancestor.Limit, s.rateIDs()); ok {
 			return invalid("Budget %q (%s) erlaubt für %s höchstens %d je Projekt, beantragt sind %d.", "Budget %q (%s) allows %s up to %d per project, %d are asked for.", ancestor.ID, ancestor.Name, id, ancestor.Limit[id], addLimit[id])
 		}
-		committed := subtreeUsage[ancestor.ID].Total(s.countIDs())
-		deduct(committed, subtractLimit, s.countIDs())
-		needed, err := quotaAddChecked(committed, addLimit, s.countIDs())
+		// So is a consumption resource: the budget bounds what is consumed below it, not what is granted, so an allocation may have up to its limit whatever the others have. Lowering an allocation is always allowed, also one above a limit lowered since.
+		if id, ok := consumptionBeyond(addLimit, subtractLimit, ancestor.Limit, s.consumptionIDs()); ok {
+			return invalid("Budget %q (%s) erlaubt für %s höchstens %d je Projekt, beantragt sind %d.", "Budget %q (%s) allows %s up to %d per project, %d are asked for.", ancestor.ID, ancestor.Name, id, ancestor.Limit[id], addLimit[id])
+		}
+		committed := subtreeUsage[ancestor.ID].Total(s.allocationIDs())
+		deduct(committed, subtractLimit, s.allocationIDs())
+		needed, err := quotaAddChecked(committed, addLimit, s.allocationIDs())
 		if err != nil {
 			return invalid("Budget %q (%s) reicht nicht aus: %w", "Budget %q (%s) is not enough: %w", ancestor.ID, ancestor.Name, err)
 		}
-		if id, ok := shortfall(needed, ancestor.Limit, s.countIDs()); ok {
+		if id, ok := shortfall(needed, ancestor.Limit, s.allocationIDs()); ok {
 			// Named, with the numbers: "capacity exceeded" alone leaves a
 			// request with ten resources to guess which one did not fit.
 			free := ancestor.Limit[id] - (needed[id] - addLimit[id])
@@ -169,6 +173,16 @@ func (s *Service) checkCapacity(ctx context.Context, ancestors []model.Node, add
 		}
 	}
 	return nil
+}
+
+// consumptionBeyond is the first consumption resource of ids where an allocation going from held to want rises above limit; lowering, also to a value still above a limit lowered since, never is (decided 08.12.2026).
+func consumptionBeyond(want, held, limit common.ProjectQuota, ids []string) (string, bool) {
+	for _, id := range ids {
+		if limit[id] != common.UnlimitedQuota && want[id] > limit[id] && want[id] > held[id] {
+			return id, true
+		}
+	}
+	return "", false
 }
 
 // validateLeafLimit rejects a leaf limit that is negative, above its bound, set on an unmanaged resource, or empty. A leaf limit is a concrete allocation with no "unlimited" sentinel: a negative value would lower the tracked usage and map to Nova's unlimited, letting a request grab unbounded resources. The bound is the catalogue's maximum for a project where it has one (see leafBound).
@@ -439,8 +453,9 @@ func (s *Service) checkBudgetLimit(ctx context.Context, n model.Node, chain []mo
 	if err != nil {
 		return fmt.Errorf("compute subtree usage for limit check: %w", err)
 	}
-	inUse := subtreeUsage[n.ID].Total(s.countIDs())
-	if id, short := shortfall(inUse, limit, s.countIDs()); short {
+	// Only what is handed out binds a budget's limit: a consumption resource's limit may always be lowered (decided 08.12.2026), what is granted below it then stops at the lower limit once consumed.
+	inUse := subtreeUsage[n.ID].Total(s.allocationIDs())
+	if id, short := shortfall(inUse, limit, s.allocationIDs()); short {
 		return invalid("Das neue Limit für %q (%d) liegt unter dem, was derzeit belegt ist (%d).", "The new limit for %q (%d) is below what is in use now (%d).", id, limit[id], inUse[id])
 	}
 	return nil

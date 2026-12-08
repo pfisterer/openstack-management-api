@@ -323,7 +323,7 @@ func (s *Service) autoGrantable(ctx context.Context, budget *model.Node, chain [
 	return g, nil
 }
 
-// capacityRoom is, per count resource, what is still free in every budget of chain (the least of them); a resource no budget of the chain limits is absent.
+// capacityRoom is, per count resource, what is still free in every budget of chain (the least of them); a resource no budget of the chain limits is absent. For a consumption resource it is the least limit of the chain: grants are not summed against it.
 func (s *Service) capacityRoom(ctx context.Context, chain []model.Node) (common.ProjectQuota, error) {
 	room := common.ProjectQuota{}
 	if len(chain) == 0 {
@@ -337,13 +337,17 @@ func (s *Service) capacityRoom(ctx context.Context, chain []model.Node) (common.
 		if b.InheritsLimit {
 			continue
 		}
-		used := usage[b.ID].Total(s.countIDs())
+		used := usage[b.ID].Total(s.allocationIDs())
 		for _, id := range s.countIDs() {
 			limit := b.Limit[id]
 			if limit == common.UnlimitedQuota {
 				continue
 			}
-			free := max(limit-used[id], 0)
+			// A consumption resource is not taken from the budget: an allocation may have up to its limit (checkCapacity).
+			free := limit
+			if !slices.Contains(s.consumptionIDs(), id) {
+				free = max(limit-used[id], 0)
+			}
 			if r, limited := room[id]; !limited || free < r {
 				room[id] = free
 			}

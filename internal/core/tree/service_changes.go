@@ -16,7 +16,7 @@ func (s *Service) ProviderSync(provider string) *ProviderSync {
 	s.changesMu.Lock()
 	s.changes = append(s.changes, ch)
 	s.changesMu.Unlock()
-	return &ProviderSync{store: s.plain, provider: provider, changes: ch, resources: s.resources}
+	return &ProviderSync{store: s.plain, provider: provider, changes: ch, resources: s.resources, blocked: s.BlockedConsumption}
 }
 
 // signalChange marks that the wanted state changed, for every provider. Non-blocking with room for one each: changes that arrive while a provider runs fold into one follow-up run, and the interval catches anything else.

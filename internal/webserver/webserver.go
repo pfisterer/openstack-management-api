@@ -1,6 +1,7 @@
 package webserver
 
 import (
+	"cmp"
 	"net/http"
 
 	"github.com/pfisterer/openstack-management-api/internal/features"
@@ -387,27 +388,30 @@ type uiResource struct {
 	Area string `json:"area,omitempty"`
 	// Window is the time window of an amount per window (kind window): 24h, 7d or 30d.
 	Window string `json:"window,omitempty"`
+	// Accounting is what a limit of the resource bounds: "allocation" (what is handed out has to fit into a budget) or "consumption" (what is consumed in the window; grants may add up to more than a budget). Always set.
+	Accounting string `json:"accounting" enums:"allocation,consumption"`
 	// GPUClass is the pool, tier, GPU types and lending of a GPU class's resources, so the UI can arrange them by pool.
 	GPUClass *common.GPUClassInfo `json:"gpu_class,omitempty"`
 }
 
 func uiResourceFrom(r common.Resource) uiResource {
 	return uiResource{
-		ID:        r.ID,
-		Name:      r.Name,
-		Default:   r.Default,
-		Min:       r.Min,
-		Max:       r.Max,
-		Unit:      r.Unit,
-		Message:   r.Message,
-		Kind:      r.Kind,
-		Group:     r.Group,
-		ShowOnUI:  r.ShowOnUI,
-		GrantType: r.GrantType,
-		Provider:  r.Provider,
-		Area:      r.InArea(),
-		Window:    r.Window,
-		GPUClass:  r.GPUClass,
+		ID:         r.ID,
+		Name:       r.Name,
+		Default:    r.Default,
+		Min:        r.Min,
+		Max:        r.Max,
+		Unit:       r.Unit,
+		Message:    r.Message,
+		Kind:       r.Kind,
+		Group:      r.Group,
+		ShowOnUI:   r.ShowOnUI,
+		GrantType:  r.GrantType,
+		Provider:   r.Provider,
+		Area:       r.InArea(),
+		Window:     r.Window,
+		GPUClass:   r.GPUClass,
+		Accounting: cmp.Or(r.Accounting, common.AccountingAllocation),
 	}
 }
 

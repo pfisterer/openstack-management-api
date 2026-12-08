@@ -32,6 +32,16 @@ type ProviderSync struct {
 	// resources is the current catalogue, to tell which leaves are this
 	// provider's; nil (NewProviderSync) means all of them.
 	resources func() []common.Resource
+	// blocked is Service.BlockedConsumption; nil (NewProviderSync) blocks nothing.
+	blocked func(ctx context.Context) (map[string][]string, error)
+}
+
+// BlockedConsumption is, per project, the consumption resources it may consume no more of in the current window because a budget above it consumed its limit (Service.BlockedConsumption): the provider allows such a project only what it consumed already. Empty for a view made by NewProviderSync.
+func (p *ProviderSync) BlockedConsumption(ctx context.Context) (map[string][]string, error) {
+	if p.blocked == nil {
+		return map[string][]string{}, nil
+	}
+	return p.blocked(ctx)
 }
 
 // NewProviderSync is provider's view of the tree straight from its store, without a service that announces changes; Service.ProviderSync is the one with them.

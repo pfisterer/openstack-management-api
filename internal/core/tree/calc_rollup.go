@@ -61,9 +61,25 @@ func (s *Service) loadSubtreeUsageAndInUse(ctx context.Context, roots []model.No
 	if len(roots) == 0 {
 		return make(model.UsagePerNode), nil, nil
 	}
-	parentMap, err := s.buildSubtreeParentMap(ctx, roots)
+	st, err := s.loadSubtree(ctx, roots)
 	if err != nil {
 		return nil, nil, err
+	}
+	return st.usage(s), st.inUse(), nil
+}
+
+// subtree is what the rollups of a budget subtree are computed from: every budget in it with its parent, the charged allocations below them and the projects they pay for.
+type subtree struct {
+	parentMap map[string]*string
+	leaves    []model.Node
+	projects  map[string]funded
+}
+
+// loadSubtree loads the subtree of roots: one BFS over the budgets, one batched load of the charged allocations and the projects they pay for.
+func (s *Service) loadSubtree(ctx context.Context, roots []model.Node) (subtree, error) {
+	parentMap, err := s.buildSubtreeParentMap(ctx, roots)
+	if err != nil {
+		return subtree{}, err
 	}
 	budgetIDs := make([]string, 0, len(parentMap))
 	for id := range parentMap {
@@ -75,13 +91,23 @@ func (s *Service) loadSubtreeUsageAndInUse(ctx context.Context, roots []model.No
 		Statuses:  s.chargedStatuses(),
 	}, 0, 0)
 	if err != nil {
-		return nil, nil, fmt.Errorf("load charged allocations for usage rollup: %w", err)
+		return subtree{}, fmt.Errorf("load charged allocations for usage rollup: %w", err)
 	}
 	projects, err := s.projectsOfAllocations(ctx, leaves)
 	if err != nil {
-		return nil, nil, err
+		return subtree{}, err
 	}
-	return buildRolledUpUsage(leaves, projects, parentMap, s.countIDs(), s.leafCost), rollUpInUse(leaves, projects, parentMap), nil
+	return subtree{parentMap: parentMap, leaves: leaves, projects: projects}, nil
+}
+
+// usage is what the allocations below each budget cost (buildRolledUpUsage).
+func (st subtree) usage(s *Service) model.UsagePerNode {
+	return buildRolledUpUsage(st.leaves, st.projects, st.parentMap, s.countIDs(), s.leafCost)
+}
+
+// inUse is what the projects below each budget measurably use (rollUpInUse).
+func (st subtree) inUse() map[string]common.ProjectQuota {
+	return rollUpInUse(st.leaves, st.projects, st.parentMap)
 }
 
 // funded is a project as the accounting sees it: the project and its allocations that pay for it (in its status, or paid, for one given up), oldest first.
@@ -338,7 +364,8 @@ func (s *Service) leafCost(alloc model.Node, f *funded) common.ProjectQuota {
 	for id, v := range alloc.Limit {
 		out[id] = v
 	}
-	for _, id := range s.countIDs() {
+	// Only what is held: what a project consumed of a consumption resource beyond its limit holds nothing (its window resets), and charged it would lock the person's share of an auto-approve policy.
+	for _, id := range s.allocationIDs() {
 		if over := charged[id] - f.project.Limit[id]; over > 0 {
 			out[id] += splitByShare(*f, id, over, alloc.ID)
 		}

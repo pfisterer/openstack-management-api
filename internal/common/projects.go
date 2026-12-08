@@ -88,6 +88,9 @@ type Resource struct {
 	// for every other kind.
 	Window string `json:"window,omitempty"`
 
+	// Accounting says what a limit of the resource bounds (Accounting* constants): what is handed out (allocation, the default when empty) or what is consumed in the window (consumption). It holds for the whole tree, never per budget, so there are no mixed forms.
+	Accounting string `json:"accounting,omitempty"`
+
 	// Group is a heading the UI sorts resources under ("Compute", "Networks",
 	// "GPU flavours"). Purely presentational, and the reason a catalogue of
 	// fifty entries can still be read at the root of the tree.
@@ -158,6 +161,17 @@ func (c CombinedCatalog) Resources() []Resource {
 	}
 	return out
 }
+
+// How a limit of a resource is accounted (Resource.Accounting), decided 08.12.2026 as a property of the resource in the catalogue, not a setting of a budget.
+const (
+	// AccountingAllocation: what a project holds is gone for the others, so what the projects below a budget are granted together has to fit into it. Cores, RAM, storage, GPUs — every resource before the field existed, and the default.
+	AccountingAllocation = "allocation"
+	// AccountingConsumption: a limit bounds what is consumed in the window — on a project for the project, on a budget for all projects below it together, on every level. Grants may add up to more than a budget; they are ceilings, not reservations. Only for amounts per window whose consumption the provider measures (llm-mtokens first); a budget whose consumption reached its limit stops every project below it until the window moves on.
+	AccountingConsumption = "consumption"
+)
+
+// IsConsumption reports whether a limit of the resource bounds consumption (AccountingConsumption) rather than what is handed out.
+func (m Resource) IsConsumption() bool { return m.Accounting == AccountingConsumption }
 
 // The areas of resources.
 const (
@@ -243,6 +257,17 @@ func ValidateResources(defs []Resource) error {
 			}
 		default:
 			return fmt.Errorf("resource %q: unknown kind %q", d.ID, d.Kind)
+		}
+
+		switch d.Accounting {
+		case "", AccountingAllocation:
+		case AccountingConsumption:
+			// Consumption is counted per window: a quantity without one would bound a sum that never resets, and an availability or a rate consumes nothing.
+			if d.Kind != KindWindow {
+				return fmt.Errorf("resource %q: accounting %q needs kind %q", d.ID, AccountingConsumption, KindWindow)
+			}
+		default:
+			return fmt.Errorf("resource %q: unknown accounting %q (%s or %s)", d.ID, d.Accounting, AccountingAllocation, AccountingConsumption)
 		}
 
 		// Checked loosely: what a model is called is the AI service's business, but an empty name or one with spaces is always a typo, and a model list on a quantity would be read by nothing.

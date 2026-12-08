@@ -220,6 +220,28 @@ func (s *Service) countIDs() []string {
 	return out
 }
 
+// allocationIDs are the countIDs accounted by allocation (common.AccountingAllocation): what the projects below a budget are granted together has to fit into it — the capacity checks, the room of a split, a budget's limit against what is in use below it. The consumption resources (consumptionIDs) are the rest of countIDs.
+func (s *Service) allocationIDs() []string {
+	var out []string
+	for _, r := range s.resources() {
+		if r.IsCount() && !r.IsConsumption() {
+			out = append(out, r.ID)
+		}
+	}
+	return out
+}
+
+// consumptionIDs are the resources accounted by consumption (common.AccountingConsumption, decided 08.12.2026): a limit bounds what is consumed in the window, on every level, so grants are not summed against a budget. An allocation is held to the limit of every budget above it, as an amount; what the projects below a budget consumed together is held to its limit by the provider (ExhaustedConsumption). They are still summed for showing what was granted (usage) and per person (a person's limit of an auto-approve policy).
+func (s *Service) consumptionIDs() []string {
+	var out []string
+	for _, r := range s.resources() {
+		if r.IsCount() && r.IsConsumption() {
+			out = append(out, r.ID)
+		}
+	}
+	return out
+}
+
 // rateIDs are the caps per project (common.KindRate): never summed, each
 // allocation held to its budget's value and to a person's limit on its own.
 func (s *Service) rateIDs() []string {

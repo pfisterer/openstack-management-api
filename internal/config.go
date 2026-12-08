@@ -20,6 +20,7 @@ import (
 	"github.com/pfisterer/cloud-self-service-golib/redact"
 	"github.com/pfisterer/openstack-management-api/internal/common"
 	"github.com/pfisterer/openstack-management-api/internal/core/usage"
+	"github.com/pfisterer/openstack-management-api/internal/provider/aiaas"
 	osclient "github.com/pfisterer/openstack-management-api/internal/provider/openstack/client"
 	"go.uber.org/zap"
 )
@@ -530,8 +531,15 @@ func loadProviderResources(openstack []common.Resource) ([]common.Resource, erro
 			out = append(out, r)
 		}
 	}
+	out = aiaas.WithAccounting(out)
 	if err := common.ValidateResources(slices.Concat(openstack, out)); err != nil {
 		return nil, fmt.Errorf("%s: %w", providerResourcesEnv, err)
+	}
+	// Consumption only where the provider measures it: a limit on consumption that nobody reports would never be reached, and the budget would bound nothing.
+	for _, r := range out {
+		if r.IsConsumption() && !aiaas.Measures(r) {
+			return nil, fmt.Errorf("%s: resource %q of %s: accounting %q needs a window whose consumption the provider measures", providerResourcesEnv, r.ID, r.Provider, common.AccountingConsumption)
+		}
 	}
 	return out, nil
 }

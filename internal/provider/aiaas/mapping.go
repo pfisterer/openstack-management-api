@@ -1,6 +1,7 @@
 package aiaas
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -188,6 +189,66 @@ const unitLLMMTokens = "llm_mtokens"
 
 // unitStorageGB is how the AI service reports the space a project's workspace volume holds, in GiB, without a window.
 const unitStorageGB = "storage_gb"
+
+// minBlockedLLM is the least amount of LLM tokens a blocked project is sent, in millions: 0 there means a project without tokens (its pool disappears from its members' keys, and a project the tree still holds would look gone), never "nothing more".
+const minBlockedLLM = 1
+
+// minBlockedHours is the least amount of a window budget a blocked project is sent: 0 there means no cap.
+const minBlockedHours = 0.01
+
+// BlockConsumption is p for a project that may consume no more of the resources ids in the current window (tree.Service.BlockedConsumption): each of them is sent as what the project consumed already (its in_use), never as more than its limit, and never as 0, which the AI service reads as no tokens at all (LLM tokens) or as no cap (window budgets) — at least minBlockedLLM or minBlockedHours. What it consumed is in whole millions of tokens, rounded as InUseFrom rounds it, so a blocked pool may have up to half a million tokens left. A resource it does not measure (no in_use yet) is sent at the least amount.
+func BlockConsumption(p Project, leaf model.Node, ids []string, resources []common.Resource) Project {
+	used := leaf.InUse()
+	for _, r := range resources {
+		if !slices.Contains(ids, r.ID) || !r.BelongsTo(Provider) {
+			continue
+		}
+		consumed := used[r.ID]
+		if r.ID == idLLMMTokens {
+			if p.LLMMTokens > 0 {
+				p.LLMMTokens = min(p.LLMMTokens, max(consumed, minBlockedLLM))
+			}
+			continue
+		}
+		want, ok := budgetFor(r)
+		if !ok {
+			continue
+		}
+		for i, b := range p.Budgets {
+			if b.Unit != want.Unit || b.GPUClass != want.GPUClass || b.Window != want.Window {
+				continue
+			}
+			amount := max(float64(consumed), minBlockedHours)
+			if b.Amount == 0 || amount < b.Amount {
+				p.Budgets[i].Amount = amount
+			}
+		}
+	}
+	return p
+}
+
+// Measures reports whether the AI service reports what a project consumed of r in r's window (InUseFrom): the LLM tokens of its pool and every window it books (budgetFor). Only such a resource can be accounted by consumption (common.AccountingConsumption): a limit on consumption that nobody measures would never be reached.
+func Measures(r common.Resource) bool {
+	if r.Provider != Provider || !r.IsWindow() {
+		return false
+	}
+	if r.ID == idLLMMTokens {
+		return true
+	}
+	_, ok := budgetFor(r)
+	return ok
+}
+
+// WithAccounting gives the AI service's resources the accounting it decides on where the catalogue names none: llm-mtokens is consumption (decided 08.12.2026), every other one allocation, the default. A catalogue that names one keeps it.
+func WithAccounting(resources []common.Resource) []common.Resource {
+	out := slices.Clone(resources)
+	for i := range out {
+		if out[i].Provider == Provider && out[i].ID == idLLMMTokens && out[i].Accounting == "" {
+			out[i].Accounting = common.AccountingConsumption
+		}
+	}
+	return out
+}
 
 // InUseFrom is what the AI service reports as used, by resource id: for each tree budget the use in its current window, what the project's LLM pool used and what its workspace storage holds. Budgets the catalogue does not know are left out.
 func InUseFrom(st Status, resources []common.Resource) common.ProjectQuota {

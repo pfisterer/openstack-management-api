@@ -103,7 +103,8 @@ func (s *Service) ReparentNode(id string, req ReparentNodeRequest, actor model.A
 			if err != nil {
 				return model.Node{}, fmt.Errorf("compute subtree usage for move: %w", err)
 			}
-			moved := subtreeUsage[current.ID].Total(s.countIDs())
+			// What is handed out moves with the budget; a consumption resource binds nothing to move (its edge is the parent-child rule above).
+			moved := subtreeUsage[current.ID].Total(s.allocationIDs())
 			if err := s.checkCapacity(ctx, newParentChain, moved, nil); err != nil {
 				return model.Node{}, err
 			}

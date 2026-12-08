@@ -51,6 +51,10 @@ func TestLoadProviderResources(t *testing.T) {
 		"without an area":         `{"workspaces": [{"id": "x", "name": "x"}]}`,
 		"unknown area":            `{"workspaces": [{"id": "x", "name": "x", "area": "gpu"}]}`,
 		"window on a count":       `{"workspaces": [{"id": "x", "name": "x", "window": "30d", "area": "workspaces"}]}`,
+		"consumption on a count":  `{"aiaas": [{"id": "llm-mtokens", "name": "x", "area": "llm", "accounting": "consumption"}]}`,
+		"consumption unmeasured":  `{"aiaas": [{"id": "llm-other", "name": "x", "kind": "window", "window": "30d", "area": "llm", "accounting": "consumption"}]}`,
+		"consumption elsewhere":   `{"workspaces": [{"id": "x", "name": "x", "kind": "window", "window": "30d", "area": "workspaces", "accounting": "consumption"}]}`,
+		"unknown accounting":      `{"aiaas": [{"id": "llm-mtokens", "name": "x", "kind": "window", "window": "30d", "area": "llm", "accounting": "usage"}]}`,
 	} {
 		t.Setenv(providerResourcesEnv, raw)
 		if _, err := loadProviderResources(openstack); err == nil {
@@ -58,5 +62,25 @@ func TestLoadProviderResources(t *testing.T) {
 		} else if !strings.Contains(err.Error(), providerResourcesEnv) {
 			t.Errorf("%s: error %q does not name %s", name, err, providerResourcesEnv)
 		}
+	}
+}
+
+// llm-mtokens is accounted by consumption without the catalogue saying so (decided 08.12.2026); everything else by allocation unless it says otherwise.
+func TestLoadProviderResources_Accounting(t *testing.T) {
+	openstack := osclient.CoreResources(osclient.DefaultCatalogue())
+	t.Setenv(providerResourcesEnv, `{"aiaas": [
+	  {"id": "llm-mtokens", "name": "LLM", "kind": "window", "window": "30d", "area": "llm"},
+	  {"id": "ws-vcpu-hours", "name": "vCPU hours", "kind": "window", "window": "30d", "area": "workspaces"},
+	  {"id": "ws-ram-gb-hours", "name": "RAM hours", "kind": "window", "window": "30d", "area": "workspaces", "accounting": "consumption"}]}`)
+	got, err := loadProviderResources(openstack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]string{}
+	for _, r := range got {
+		byID[r.ID] = r.Accounting
+	}
+	if byID["llm-mtokens"] != "consumption" || byID["ws-vcpu-hours"] != "" || byID["ws-ram-gb-hours"] != "consumption" {
+		t.Errorf("accounting = %v", byID)
 	}
 }

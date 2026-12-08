@@ -44,7 +44,7 @@ type LLMProjectState struct {
 	Project *model.Node `json:"project,omitempty"`
 }
 
-// EnsureLLMProject creates the personal LLM project of the person email (with their tokens, as the role provider resolves them), unless they have one or declined it; idempotent. Nothing is ever requested: every allocation is one auto-approve grants at once, from a budget with a per-person limit that gives language-model tokens (resources accounted by consumption in the area llm), with the language-model availabilities and rates the budget gives as well (each availability from one allocation only, the rates once).
+// EnsureLLMProject creates the personal LLM project of the person email (with their tokens, as the role provider resolves them), unless they have one or declined it; idempotent. Nothing is ever requested: every allocation is one auto-approve grants at once, from a budget with a per-person limit that gives language-model tokens (resources accounted by consumption in the area llm), with the language-model availabilities and rates the budget gives as well (each availability from one allocation only, each rate only from the allocation offering the highest).
 func (s *Service) EnsureLLMProject(email string, tokens common.TokenList, actor model.Actor) (LLMProjectAnswer, error) {
 	owner, err := normalizeOwnerToken(email)
 	if err != nil {
@@ -140,7 +140,7 @@ func (s *Service) llmProject(ctx context.Context, owner string, tokens common.To
 	return nil, nil
 }
 
-// llmOffer is what the personal LLM project would ask for now: one allocation per budget the hook takes from (followBudgets) whose per-person limit gives a language-model consumption resource, with that limit (followTarget), the language-model availabilities the budget grants and the policy's language-model rates (only in the first allocation that has them: a project's rate is the sum of its allocations'), each only where auto-approve grants the whole allocation at once — else without the availabilities and rates, else not at all.
+// llmOffer is what the personal LLM project would ask for now: one allocation per budget the hook takes from (followBudgets) whose per-person limit gives a language-model consumption resource, with that limit (followTarget), the language-model availabilities the budget grants and the policy's language-model rates (each rate only in the allocation that offers the highest: a project's rate is the sum of its allocations', and the person gets what their most generous budget allows, not the sum; decided 08.12.2026), each only where auto-approve grants the whole allocation at once — else without the availabilities and rates, else not at all.
 func (s *Service) llmOffer(ctx context.Context, owner string, tokens common.TokenList) ([]AllocationSpec, error) {
 	var tokenIDs, rateIDs []string
 	for _, id := range s.consumptionIDs() {
@@ -162,7 +162,6 @@ func (s *Service) llmOffer(ctx context.Context, owner string, tokens common.Toke
 	}
 	var specs []AllocationSpec
 	granted := map[string]bool{}
-	ratesGiven := false
 	for _, b := range budgets {
 		chain, err := s.nodeChain(ctx, b.ID)
 		if err != nil {
@@ -194,11 +193,9 @@ func (s *Service) llmOffer(ctx context.Context, owner string, tokens common.Toke
 				}
 			}
 		}
-		if !ratesGiven {
-			for _, id := range rateIDs {
-				if v := b.AutoApprove.PerRequesterLimit[id]; v > 0 {
-					full[id] = v
-				}
+		for _, id := range rateIDs {
+			if v := b.AutoApprove.PerRequesterLimit[id]; v > 0 {
+				full[id] = v
 			}
 		}
 		var limit common.ProjectQuota
@@ -222,14 +219,27 @@ func (s *Service) llmOffer(ctx context.Context, owner string, tokens common.Toke
 		for _, id := range avail {
 			granted[id] = true
 		}
-		for _, id := range rateIDs {
-			if limit[id] > 0 {
-				ratesGiven = true
-			}
-		}
 		specs = append(specs, AllocationSpec{BudgetID: b.ID, Limit: limit})
 	}
+	keepHighestRates(specs, rateIDs)
 	return specs, nil
+}
+
+// keepHighestRates leaves each rate only in the allocation that offers the highest (the first of equals) and takes it out of the others, so the project's rate is the most generous budget's, not the sum. Taking a rate out only lowers an allocation, which keeps it auto-approvable.
+func keepHighestRates(specs []AllocationSpec, rateIDs []string) {
+	for _, id := range rateIDs {
+		best := -1
+		for i, spec := range specs {
+			if spec.Limit[id] > 0 && (best < 0 || spec.Limit[id] > specs[best].Limit[id]) {
+				best = i
+			}
+		}
+		for i := range specs {
+			if i != best {
+				delete(specs[i].Limit, id)
+			}
+		}
+	}
 }
 
 // declineLLMProject marks the owner of a personal LLM project as having declined it when they themself (or somebody acting as them) delete it: the service does not create it again on its own. Deleted by somebody else — a manager of a budget paying for it — it is no decision of the person's and leaves no mark.

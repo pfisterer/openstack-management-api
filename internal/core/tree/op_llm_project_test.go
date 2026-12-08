@@ -49,7 +49,7 @@ func ensureLLM(t *testing.T, svc *tree.Service, email string) tree.LLMProjectAns
 	return out
 }
 
-// The project holds one allocation per budget with a per-person limit that gives tokens at once, with only the language-model resources: the tokens at the person's limit, the model and the rate where the budget gives them (the rate once); nothing from a pool, no cores. It carries the hook and the mark of the service.
+// The project holds one allocation per budget with a per-person limit that gives tokens at once, with only the language-model resources: the tokens at the person's limit, the model and the rate where the budget gives them (each rate from the allocation offering the highest only); nothing from a pool, no cores. It carries the hook and the mark of the service.
 func TestLLMProject_Created(t *testing.T) {
 	svc, students, course, pool := llmTree(t)
 	got := ensureLLM(t, svc, "a@x")
@@ -78,6 +78,36 @@ func TestLLMProject_Created(t *testing.T) {
 		if a.Status != model.StatusApproved || a.Pending != nil {
 			t.Fatalf("allocation not granted at once: %+v", a)
 		}
+	}
+}
+
+// With several budgets giving a rate, the project gets the highest one, not the sum: the rate stays only in the allocation offering it (decided 08.12.2026).
+func TestLLMProject_HighestRate(t *testing.T) {
+	log := zap.NewNop().Sugar()
+	svc := tree.NewService(nodestore.NewInMemoryStore(log), dev.NewMockRoleProvider(), llmResources, common.TokenList{"group:root"}, 5*time.Second, common.DefaultMaxAuthorizedUsers, testAccounting, log)
+	if err := svc.Bootstrap(context.Background(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	site := mustCreate(t, svc, tree.CreateNodeRequest{ParentID: model.RootNodeID, Kind: model.KindBudget, Name: "Site", Limit: common.ProjectQuota{"mtok": 100, "rpm": 100}})
+	low := mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "Low", Limit: common.ProjectQuota{"mtok": 100, "rpm": 100},
+		EligibleRequesters: common.TokenList{"user:a@x"}, AllowSubBudgetRequests: new(false),
+		AutoApprove: &model.AutoApprove{PerRequesterLimit: common.ProjectQuota{"mtok": 20, "rpm": 30}}})
+	high := mustCreate(t, svc, tree.CreateNodeRequest{ParentID: site.ID, Kind: model.KindBudget, Name: "High", Limit: common.ProjectQuota{"mtok": 100, "rpm": 100},
+		EligibleRequesters: common.TokenList{"user:a@x"}, AllowSubBudgetRequests: new(false),
+		AutoApprove: &model.AutoApprove{PerRequesterLimit: common.ProjectQuota{"mtok": 10, "rpm": 60}}})
+	got := ensureLLM(t, svc, "a@x")
+	if got.Status != tree.LLMProjectCreated || got.Project == nil {
+		t.Fatalf("answer %+v", got)
+	}
+	p, allocs := liveByBudget(t, svc, got.Project.ID)
+	if allocs[low.ID].Limit["rpm"] != 0 || allocs[low.ID].Limit["mtok"] != 20 {
+		t.Fatalf("from Low: %v", allocs[low.ID].Limit)
+	}
+	if allocs[high.ID].Limit["rpm"] != 60 || allocs[high.ID].Limit["mtok"] != 10 {
+		t.Fatalf("from High: %v", allocs[high.ID].Limit)
+	}
+	if p.Limit["rpm"] != 60 || p.Limit["mtok"] != 30 {
+		t.Fatalf("project limit %v, want rpm 60 and mtok 30", p.Limit)
 	}
 }
 

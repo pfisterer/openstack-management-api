@@ -296,6 +296,8 @@ openstackManagementApi:
     # with it. Empty means the address is discovered from the issuer at startup
     # and the provider has to be up in that second.
     jwksUrl: ""
+    # Clients of the same provider whose ID tokens POST /v1/areas/llm/auto-project (the personal LLM project) takes besides this service's own sign-in, e.g. ["dhbw-sharelatex"] for the Overleaf key the LLM service holds, and the chat's client once it passes the person's ID token on (LLM_AUTO_PROJECT_ID_TOKEN_CLIENTS). Verified here like the own ones, with the client as audience; the route acts only for the person the token names. Empty: only the own credentials.
+    llmAutoProjectClients: []
 
   #------------------------------------
   # Reconciler

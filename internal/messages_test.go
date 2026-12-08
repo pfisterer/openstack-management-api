@@ -60,6 +60,8 @@ var storedGerman = []string{
 	"Haken „immer das Maximum“: folgt der Grenze je Person des Budgets",
 	"Haken „immer das Maximum“: das Budget gibt der Person nichts mehr",
 	"Haken „immer das Maximum“ aufgehoben: Mengen von Hand geändert",
+	"LLM persönlich",
+	"Automatisch angelegt für den Zugang zu den Sprachmodellen",
 }
 
 var (

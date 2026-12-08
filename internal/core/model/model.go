@@ -108,6 +108,9 @@ const (
 	FlagFollowMax = "follow_auto_approve_max"
 )
 
+// AutoCreatedLLM is Node.AutoCreated of the personal LLM project.
+const AutoCreatedLLM = "llm"
+
 // Well-known bootstrapped node IDs.
 const (
 	// RootNodeID is the single parentless node. Its AdminScope is synchronized from
@@ -250,6 +253,9 @@ const ChannelReconciler = "reconciler"
 
 // ChannelMCP is an agent acting with a person's API token.
 const ChannelMCP = "mcp"
+
+// ChannelLLMAutoProject is the route that creates a person's personal LLM project (POST /v1/areas/llm/auto-project), asked mostly by the LLM service with the person's own sign-in.
+const ChannelLLMAutoProject = "llm-auto-project"
 
 // ChannelSystem is the service acting by itself (the expiry sweep, the migration).
 const ChannelSystem = "system"
@@ -462,6 +468,8 @@ type Node struct {
 	EndingNotified string `json:"ending_notified,omitempty"`
 	// FollowAutoApproveMax is, on a project, the hook "always the maximum": the service keeps, from every budget whose auto-approve policy has a per-person limit and grants the owner, one allocation holding of each consumption resource (common.AccountingConsumption) the person's limit there, and follows when budgets appear or go and limits change, always as auto-approved (SyncFollowMax). Nothing else of the project is touched. Changing the amounts by hand (a change of an allocation's limit, adding or ending an allocation) takes it off.
 	FollowAutoApproveMax bool `json:"follow_auto_approve_max,omitempty"`
+	// AutoCreated names, on a project the service created by itself for its owner, what for: AutoCreatedLLM is the personal LLM project (POST /v1/areas/llm/auto-project). A person deleting it declines it, and it is not created again until they undo that.
+	AutoCreated string `json:"auto_created,omitempty" enums:"llm"`
 
 	// Allocations is attached to API responses for projects (never persisted): its allocations, live ones first.
 	Allocations []Allocation `json:"allocations,omitempty"`

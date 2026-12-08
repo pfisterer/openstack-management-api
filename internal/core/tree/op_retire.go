@@ -89,6 +89,9 @@ func (s *Service) ReleaseNode(id string, req ReleaseNodeRequest, actor model.Act
 	if p, err := s.refreshProject(ctx, id, actor); err == nil {
 		updated = *p
 	}
+	if err := s.declineLLMProject(ctx, updated, actor); err != nil {
+		return model.Node{}, err
+	}
 	return updated, nil
 }
 

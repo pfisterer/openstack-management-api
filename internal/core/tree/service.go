@@ -68,6 +68,8 @@ type Service struct {
 	// Process-level lock — correct for the single-replica deployment; a
 	// multi-replica setup would need DB-level row locking instead.
 	approvalMu sync.Mutex
+	// llmProjectMu serializes EnsureLLMProject, so a person gets one personal LLM project however often it is asked for at once.
+	llmProjectMu sync.Mutex
 
 	// clock is what the tree takes as now: the day a maximum project term counts from and the time a node is created. time.Now unless a test sets another (SetClock).
 	clock func() time.Time

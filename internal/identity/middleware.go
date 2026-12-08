@@ -159,6 +159,15 @@ func ResolveOriginalAuthContext(c *gin.Context) (string, common.TokenList, error
 
 // CombinedAuthMiddleware authenticates a request: which case its credential is (none, an API token os_mgt_…, an ID token, rejected, the provider away) is decided by golib's credential.Resolve, the same in every service of the platform; the answers here are this service's. An API token is resolved to its subject by tokenLookup, an ID token verified by oidcVerifier; then userTokenResolver resolves the caller's groups.
 func CombinedAuthMiddleware(oidcVerifier *oidcauth.Verifier, tokenLookup TokenLookupFunc, userTokenResolver UserTokenResolverFunc, log *zap.SugaredLogger) gin.HandlerFunc {
+	var verifier credential.Verifier
+	if oidcVerifier != nil {
+		verifier = oidcVerifier
+	}
+	return CombinedAuthMiddlewareWith(verifier, tokenLookup, userTokenResolver, log)
+}
+
+// CombinedAuthMiddlewareWith is CombinedAuthMiddleware with any verifier of ID tokens, such as AnyVerifier for a route that also takes the ID tokens of other clients of the same provider; nil verifies none.
+func CombinedAuthMiddlewareWith(verifier credential.Verifier, tokenLookup TokenLookupFunc, userTokenResolver UserTokenResolverFunc, log *zap.SugaredLogger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx := c.Request.Context()
 
@@ -184,11 +193,6 @@ func CombinedAuthMiddleware(oidcVerifier *oidcauth.Verifier, tokenLookup TokenLo
 			ginweb.AbortError(c, ErrInternal)
 			return
 		}
-		var verifier credential.Verifier
-		if oidcVerifier != nil {
-			verifier = oidcVerifier
-		}
-
 		p, err := credential.Resolve(ctx, authHeader, tokens, verifier)
 		switch {
 		case err == nil:
@@ -281,4 +285,33 @@ func MarkViaAPIToken(c *gin.Context) { c.Set(viaAPITokenKey, true) }
 func SetAuthenticated(c *gin.Context, claims *common.UserClaims, tokens common.TokenList) {
 	c.Set(userDataKey, claims)
 	c.Set(userTokensKey, tokens)
+}
+
+// AnyVerifier accepts an ID token one of its verifiers accepts: each checks signature, issuer, expiry, a verified e-mail address and its own audience (oidcauth.Verifier), so a token passes only as what it is, a sign-in of its person at one of the clients named. It exists for the route that creates a person's own personal LLM project (POST /v1/areas/llm/auto-project), which the LLM service calls with the sign-in it holds of the person — an ID token of another client of the same provider (LLM_AUTO_PROJECT_ID_TOKEN_CLIENTS). Where every verifier refuses, the answer is that the keys are unavailable if one of them said so (a token nobody can judge right now is not a rejected token), else the first refusal.
+type AnyVerifier []credential.Verifier
+
+func (vs AnyVerifier) Verify(ctx context.Context, raw string) (*authn.Claims, error) {
+	var first, keys error
+	for _, v := range vs {
+		if v == nil {
+			continue
+		}
+		claims, err := v.Verify(ctx, raw)
+		if err == nil {
+			return claims, nil
+		}
+		if first == nil {
+			first = err
+		}
+		if keys == nil && errors.Is(err, oidcauth.ErrKeysUnavailable) {
+			keys = err
+		}
+	}
+	if keys != nil {
+		return nil, keys
+	}
+	if first == nil {
+		first = errors.New("identity: no verifier for ID tokens")
+	}
+	return nil, first
 }

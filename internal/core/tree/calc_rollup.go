@@ -343,6 +343,24 @@ type leafCostFunc func(alloc model.Node, f *funded) common.ProjectQuota
 
 // leafCost is the deployment's leafCostFunc (decided 25.11.2026): an allocation costs its limit plus its share of what the project measurably uses beyond its limit (chargedQuota); of an archived project its share of the storage the project still holds. Shares are per resource, in proportion to each paying allocation's part of the project's limit (splitByShare).
 func (s *Service) leafCost(alloc model.Node, f *funded) common.ProjectQuota {
+	cost := s.heldCost(alloc, f)
+	// A released project consumes nothing any more (the AI service ends its pool), so its grant of a consumption resource holds nothing either: charged until the project is gone it would lock the person's share of an auto-approve policy (found 08.12.2026, the personal LLM project deleted and asked for again).
+	if alloc.Status == model.StatusReleased {
+		for _, id := range s.consumptionIDs() {
+			if cost[id] != 0 {
+				cost = maps.Clone(cost)
+				for _, id := range s.consumptionIDs() {
+					delete(cost, id)
+				}
+				break
+			}
+		}
+	}
+	return cost
+}
+
+// heldCost is leafCost before a released project's consumption resources are left out.
+func (s *Service) heldCost(alloc model.Node, f *funded) common.ProjectQuota {
 	if f == nil {
 		if alloc.Status == model.StatusArchived {
 			return common.ProjectQuota{}

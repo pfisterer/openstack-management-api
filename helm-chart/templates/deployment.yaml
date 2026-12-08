@@ -333,6 +333,11 @@ spec:
             - name: OIDC_JWKS_URL
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.openstackManagementApi.oidc.llmAutoProjectClients }}
+            # Further clients whose ID tokens POST /v1/areas/llm/auto-project takes (the personal LLM project, asked by the LLM service with the person's sign-in).
+            - name: LLM_AUTO_PROJECT_ID_TOKEN_CLIENTS
+              value: {{ join "," . | quote }}
+            {{- end }}
 
             # ── Reconciler ───────────────────────────────────────────────────
             - name: RECONCILER_ENABLED

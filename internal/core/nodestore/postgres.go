@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/pfisterer/openstack-management-api/internal/common"
 	"github.com/pfisterer/openstack-management-api/internal/core/model"
@@ -41,6 +42,15 @@ type identityRow struct {
 }
 
 func (identityRow) TableName() string { return "identities" }
+
+// personMarkRow is a mark of a person (Store.SetPersonMark): one row per person and mark, kept apart from the nodes so it outlives every project of theirs.
+type personMarkRow struct {
+	Person string    `gorm:"primaryKey;column:person"`
+	Mark   string    `gorm:"primaryKey;column:mark"`
+	SetAt  time.Time `gorm:"column:set_at;not null"`
+}
+
+func (personMarkRow) TableName() string { return "person_marks" }
 
 // ── Store ──────────────────────────────────────────────────────────────────────
 
@@ -96,7 +106,7 @@ func NewPostgresStore(dsn string, log *zap.SugaredLogger) (*PostgresStore, error
 	}
 	sqlDB.SetMaxOpenConns(10)
 	sqlDB.SetMaxIdleConns(5)
-	if err := db.AutoMigrate(&nodeRow{}, &identityRow{}); err != nil {
+	if err := db.AutoMigrate(&nodeRow{}, &identityRow{}, &personMarkRow{}); err != nil {
 		return nil, fmt.Errorf("postgres: migrate: %w", err)
 	}
 	// AutoMigrate above adds what the model needs; this removes what it no
@@ -484,4 +494,20 @@ func (s *PostgresStore) DeleteNodes(ctx context.Context, ids []string) error {
 		return nil
 	}
 	return s.db.WithContext(ctx).Where("id IN ?", ids).Delete(&nodeRow{}).Error
+}
+
+func (s *PostgresStore) HasPersonMark(ctx context.Context, person, mark string) (bool, error) {
+	var count int64
+	if err := s.db.WithContext(ctx).Model(&personMarkRow{}).Where("person = ? AND mark = ?", person, mark).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func (s *PostgresStore) SetPersonMark(ctx context.Context, person, mark string, on bool) error {
+	if !on {
+		return s.db.WithContext(ctx).Where("person = ? AND mark = ?", person, mark).Delete(&personMarkRow{}).Error
+	}
+	row := personMarkRow{Person: person, Mark: mark, SetAt: time.Now().UTC()}
+	return s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error
 }

@@ -57,6 +57,10 @@ type SetupConfig struct {
 	CORSAllowedOrigins []string
 	// Areas are the routes other services read an area's projects with (api_areas.go).
 	Areas AreasConfig
+	// LLMProjects is the personal LLM project (api_llm_project.go); nil answers its routes with 503.
+	LLMProjects LLMProjectAPI
+	// LLMProjectAuth authenticates /v1/areas/llm/auto-project: AuthMiddleware's credentials plus the ID tokens of LLM_AUTO_PROJECT_ID_TOKEN_CLIENTS; nil uses AuthMiddleware.
+	LLMProjectAuth gin.HandlerFunc
 }
 
 // ConfigResponse contains system-wide resource configuration for the frontend.
@@ -246,7 +250,7 @@ func SetupGinWebserver(cfg SetupConfig) *gin.Engine {
 
 	// Apply authentication middleware to API routes if provided
 	if cfg.AuthMiddleware != nil {
-		apiV1Group.Use(cfg.AuthMiddleware)
+		apiV1Group.Use(withLLMProjectAuth(cfg.AuthMiddleware, cfg.LLMProjectAuth))
 	}
 
 	// The read-only rule for REST, mounted here rather than inside the auth
@@ -260,6 +264,8 @@ func SetupGinWebserver(cfg SetupConfig) *gin.Engine {
 	// After RegisterApiRoutes: the token handlers read the AuthContext that
 	// EffectiveAuthMiddleware sets there.
 	RegisterTokenRoutes(apiV1Group, cfg.Tokens, cfg.Log)
+	// After RegisterApiRoutes too, for the same reason (api_llm_project.go).
+	registerLLMProjectRoutes(apiV1Group, cfg.API, cfg.LLMProjects)
 
 	// Always register reconciler admin endpoints so CORS headers are present even
 	// when the reconciler is disabled. Handlers return 503 when Reconciler is nil.

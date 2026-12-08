@@ -84,7 +84,15 @@ type Store interface {
 	// kind, in one query for the whole set. Parents without children are absent
 	// from the map.
 	CountChildren(ctx context.Context, parentIDs []string) (map[string]ChildCounts, error)
+
+	// HasPersonMark reports whether a person (their owner token, "user:<email>" in lower case) carries a mark, such as MarkLLMDeclined. Marks are facts about a person, not about a node, so they outlive every project of theirs; Seed leaves them as they are.
+	HasPersonMark(ctx context.Context, person, mark string) (bool, error)
+	// SetPersonMark sets (on) or removes a mark of a person; setting one that is set, or removing one that is not, is no error.
+	SetPersonMark(ctx context.Context, person, mark string, on bool) error
 }
+
+// MarkLLMDeclined is the mark of a person who deleted the personal LLM project the service had created for them (model.AutoCreatedLLM): it is not created again until they undo that.
+const MarkLLMDeclined = "llm_auto_project_declined"
 
 // ChildCounts is how many budgets and allocations (Projects) sit directly under a budget.
 type ChildCounts struct {

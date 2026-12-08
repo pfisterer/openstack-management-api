@@ -19,6 +19,7 @@ type InMemoryStore struct {
 	mu         sync.RWMutex
 	identities []common.Identity
 	nodes      []model.Node
+	marks      map[string]bool
 	log        *zap.SugaredLogger
 }
 
@@ -222,4 +223,27 @@ func PaginateInMemory[T any](items []T, limit, offset int) []T {
 	out := make([]T, end-offset)
 	copy(out, items[offset:end])
 	return out
+}
+
+// markKey is the key of a person's mark in InMemoryStore.marks.
+func markKey(person, mark string) string { return person + "\x00" + mark }
+
+func (s *InMemoryStore) HasPersonMark(_ context.Context, person, mark string) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.marks[markKey(person, mark)], nil
+}
+
+func (s *InMemoryStore) SetPersonMark(_ context.Context, person, mark string, on bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.marks == nil {
+		s.marks = map[string]bool{}
+	}
+	if on {
+		s.marks[markKey(person, mark)] = true
+	} else {
+		delete(s.marks, markKey(person, mark))
+	}
+	return nil
 }

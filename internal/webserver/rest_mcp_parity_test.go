@@ -54,6 +54,10 @@ var routeDecisions = map[string]mcptest.Route{
 	"POST /v1/tokens":       {Omitted: "see GET /v1/tokens"},
 	"DELETE /v1/tokens/:id": {Omitted: "see GET /v1/tokens"},
 
+	"POST /v1/areas/llm/auto-project":            {Omitted: "for the LLM service, called with the person's sign-in when they have no LLM key yet; an agent requests a project with create_project"},
+	"GET /v1/areas/llm/auto-project":             {Omitted: "the portal's view of the personal LLM project; an agent lists the person's projects with list_my_projects"},
+	"DELETE /v1/areas/llm/auto-project/declined": {Omitted: "undoing having declined the personal LLM project is the person's decision in the portal"},
+
 	"GET /v1/admin/reconcile/status":      {Omitted: "root admin operation; not offered to an agent"},
 	"POST /v1/admin/reconcile/trigger":    {Omitted: "root admin operation; not offered to an agent"},
 	"GET /v1/admin/usage":                 {Omitted: "root admin operation; not offered to an agent"},

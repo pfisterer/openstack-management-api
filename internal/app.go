@@ -149,6 +149,27 @@ func configureAuthMiddleware(cfg *WebServerConfig, tokenLookup identity.TokenLoo
 	return authMiddleware, verifier, nil
 }
 
+// llmProjectAuthMiddleware is the authentication of POST /v1/areas/llm/auto-project: the one of /v1 (nil, used as it is, where no further client is configured or the dummy authentication runs), plus the ID tokens of the clients of LLM_AUTO_PROJECT_ID_TOKEN_CLIENTS, each verified against the same issuer and keys with its own client as audience (identity.AnyVerifier). No service token: the route creates only the caller's own project from what the caller could take themself, so it needs no right of a service to act for anybody.
+func llmProjectAuthMiddleware(cfg *WebServerConfig, own *oidcauth.Verifier, tokenLookup identity.TokenLookupFunc, userTokenResolver identity.UserTokenResolverFunc, log *zap.SugaredLogger) gin.HandlerFunc {
+	if cfg.DummyAuth || own == nil || len(cfg.LLMAutoProjectIDTokenClients) == 0 {
+		return nil
+	}
+	verifiers := identity.AnyVerifier{own}
+	for _, client := range cfg.LLMAutoProjectIDTokenClients {
+		client = strings.TrimSpace(client)
+		if client == "" || client == cfg.OIDCClientID {
+			continue
+		}
+		v, err := oidcauth.NewWithRetry(context.Background(), identity.OIDCVerifierConfig{IssuerURL: cfg.OIDCIssuerURL, ClientID: client, JWKSURL: cfg.OIDCJWKSURL}, log, retry.Policy{Total: startupWait})
+		if err != nil {
+			log.Fatalf("Failed to initialize the verifier for ID tokens of %q: %v", client, err)
+		}
+		verifiers = append(verifiers, v)
+	}
+	log.Infow("Personal LLM project: ID tokens of further clients", "clients", cfg.LLMAutoProjectIDTokenClients)
+	return identity.CombinedAuthMiddlewareWith(verifiers, tokenLookup, userTokenResolver, log)
+}
+
 func RunApplication() {
 	// Load application configuration
 	config, err := loadAppConfiguration()
@@ -289,6 +310,8 @@ func RunApplication() {
 	if err != nil {
 		logger.Fatal("Failed to initialize authentication middleware", zap.Error(err))
 	}
+
+	llmProjectAuth := llmProjectAuthMiddleware(&config.WebServer, oidcVerifier, tokenLookupFor(apiTokens), roleProvider.GetUserTokens, logger)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -543,6 +566,8 @@ func RunApplication() {
 		},
 		AuthMiddleware:     authMiddleware,
 		CORSAllowedOrigins: config.WebServer.CORSAllowedOrigins,
+		LLMProjects:        treeSvc,
+		LLMProjectAuth:     llmProjectAuth,
 	})
 
 	// Start the Web server. An http.Server of its own rather than router.Run, which sets no timeouts: a client that sends its headers or body one byte a minute would hold a connection for ever.

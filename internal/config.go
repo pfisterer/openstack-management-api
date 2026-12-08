@@ -141,6 +141,8 @@ type WebServerConfig struct {
 	// through its own host, so nothing cross-origin is needed at all. Every
 	// entry is a full origin — scheme and host, no path, no wildcard.
 	CORSAllowedOrigins []string `json:"cors_allowed_origins"`
+	// LLMAutoProjectIDTokenClients (LLM_AUTO_PROJECT_ID_TOKEN_CLIENTS) are the clients of the same OIDC provider whose ID tokens POST /v1/areas/llm/auto-project takes besides this service's own sign-in and API tokens: the sign-ins the LLM service holds of a person (e.g. dhbw-sharelatex for the Overleaf key, the chat's client once it passes the person's ID token on). Verified here like this service's own (signature, issuer, expiry, verified e-mail, the client as audience); the route acts only for the person the token names. Empty: only this service's own credentials.
+	LLMAutoProjectIDTokenClients []string `json:"llm_auto_project_id_token_clients"`
 	// APITokenTTLHours is how long an issued API token stays valid when the
 	// request does not say. It matches dynamic-zones' API_TOKEN_TTL_HOURS so
 	// that the two services do not answer the same question differently.
@@ -334,18 +336,19 @@ func loadAppConfiguration() (AppConfiguration, error) {
 			FederatedDomainID:     envconf.String("OPENSTACK_FEDERATED_DOMAIN_ID", "default"),
 		},
 		WebServer: WebServerConfig{
-			DummyAuth:                 envconf.Bool("API_DUMMY_AUTH", false),
-			DevAuthUser:               os.Getenv("API_DEV_AUTH_USER"),
-			OIDCIssuerURL:             envconf.String("OIDC_ISSUER_URL", ""),
-			OIDCClientID:              envconf.String("OIDC_CLIENT_ID", ""),
-			OIDCJWKSURL:               envconf.String("OIDC_JWKS_URL", ""),
-			GinBindString:             envconf.String("API_BIND", ":8083"),
-			MetricsBind:               metricsBind(),
-			CORSAllowedOrigins:        envconf.StringSlice("CORS_ALLOWED_ORIGINS", []string{}),
-			APITokenTTLHours:          envconf.Int("API_TOKEN_TTL_HOURS", 24),
-			APITokenAllowNeverExpires: envconf.Bool("API_TOKEN_ALLOW_NEVER_EXPIRES", false),
-			APITokenMaxTTLHours:       envconf.Int("API_TOKEN_MAX_TTL_HOURS", 365*24),
-			OpenstackDashboardURL:     strings.TrimRight(envconf.String("OPENSTACK_DASHBOARD_URL", ""), "/"),
+			DummyAuth:                    envconf.Bool("API_DUMMY_AUTH", false),
+			DevAuthUser:                  os.Getenv("API_DEV_AUTH_USER"),
+			OIDCIssuerURL:                envconf.String("OIDC_ISSUER_URL", ""),
+			OIDCClientID:                 envconf.String("OIDC_CLIENT_ID", ""),
+			OIDCJWKSURL:                  envconf.String("OIDC_JWKS_URL", ""),
+			GinBindString:                envconf.String("API_BIND", ":8083"),
+			MetricsBind:                  metricsBind(),
+			CORSAllowedOrigins:           envconf.StringSlice("CORS_ALLOWED_ORIGINS", []string{}),
+			LLMAutoProjectIDTokenClients: envconf.StringSlice("LLM_AUTO_PROJECT_ID_TOKEN_CLIENTS", []string{}),
+			APITokenTTLHours:             envconf.Int("API_TOKEN_TTL_HOURS", 24),
+			APITokenAllowNeverExpires:    envconf.Bool("API_TOKEN_ALLOW_NEVER_EXPIRES", false),
+			APITokenMaxTTLHours:          envconf.Int("API_TOKEN_MAX_TTL_HOURS", 365*24),
+			OpenstackDashboardURL:        strings.TrimRight(envconf.String("OPENSTACK_DASHBOARD_URL", ""), "/"),
 		},
 
 		Reconciler: ReconcilerConfiguration{
@@ -628,17 +631,18 @@ func startupConfig(c AppConfiguration) map[string]any {
 			"usage_public_networks":        c.Reconciler.UsagePublicNetworks,
 		},
 		"web_server": map[string]any{
-			"dummy_auth":                    c.WebServer.DummyAuth,
-			"oidc_issuer_url":               c.WebServer.OIDCIssuerURL,
-			"oidc_client_id":                c.WebServer.OIDCClientID,
-			"oidc_jwks_url":                 c.WebServer.OIDCJWKSURL,
-			"gin_bind_string":               c.WebServer.GinBindString,
-			"metrics_bind":                  c.WebServer.MetricsBind,
-			"cors_allowed_origins":          c.WebServer.CORSAllowedOrigins,
-			"api_token_ttl_hours":           c.WebServer.APITokenTTLHours,
-			"api_token_allow_never_expires": c.WebServer.APITokenAllowNeverExpires,
-			"api_token_max_ttl_hours":       c.WebServer.APITokenMaxTTLHours,
-			"openstack_dashboard_url":       c.WebServer.OpenstackDashboardURL,
+			"dummy_auth":                        c.WebServer.DummyAuth,
+			"oidc_issuer_url":                   c.WebServer.OIDCIssuerURL,
+			"oidc_client_id":                    c.WebServer.OIDCClientID,
+			"oidc_jwks_url":                     c.WebServer.OIDCJWKSURL,
+			"gin_bind_string":                   c.WebServer.GinBindString,
+			"metrics_bind":                      c.WebServer.MetricsBind,
+			"cors_allowed_origins":              c.WebServer.CORSAllowedOrigins,
+			"llm_auto_project_id_token_clients": c.WebServer.LLMAutoProjectIDTokenClients,
+			"api_token_ttl_hours":               c.WebServer.APITokenTTLHours,
+			"api_token_allow_never_expires":     c.WebServer.APITokenAllowNeverExpires,
+			"api_token_max_ttl_hours":           c.WebServer.APITokenMaxTTLHours,
+			"openstack_dashboard_url":           c.WebServer.OpenstackDashboardURL,
 		},
 		"role_provider": map[string]any{
 			"type":      c.RoleProvider.Type,

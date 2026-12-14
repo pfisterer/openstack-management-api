@@ -12,7 +12,7 @@ import (
 	"github.com/pfisterer/openstack-management-api/internal/core/roles"
 
 	"github.com/pfisterer/openstack-management-api/internal/common"
-	"github.com/pfisterer/openstack-management-api/internal/notify"
+	"github.com/pfisterer/cloud-self-service-golib/notify"
 	"github.com/pfisterer/openstack-management-api/internal/webhook"
 	"go.uber.org/zap"
 )

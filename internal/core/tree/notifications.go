@@ -9,10 +9,21 @@ import (
 
 	"github.com/pfisterer/openstack-management-api/internal/common"
 	"github.com/pfisterer/openstack-management-api/internal/core/model"
-	"github.com/pfisterer/openstack-management-api/internal/notify"
+	"github.com/pfisterer/cloud-self-service-golib/notify"
 )
 
 // Events for the notification service (package notify). The service resolves roles to people itself: the owner, the project's admins and the managers of a budget become recipients here, a group in an admin scope stays a group. Nothing here may fail an operation; without a notification service every call is a no-op.
+
+// Event types this service sends; the notification service has a text for each.
+const (
+	TypeAllocationShortened = "allocation.shortened"
+	TypeApprovalWaiting     = "approval.waiting"
+	TypeApprovalDecided     = "approval.decided"
+	TypeProjectEnding       = "project.ending"
+)
+
+// NotifySource names this service in its events.
+const NotifySource = "openstack-management-api"
 
 // systemActor is the actor of what the service does by itself (the expiry sweep).
 const systemActor = "system:openstack-management-api"
@@ -138,7 +149,7 @@ func (s *Service) notifyWaiting(ctx context.Context, alloc model.Node, project m
 	managers, name := s.budgetManagers(ctx, *alloc.ParentID)
 	data := allocationData(alloc, name)
 	data["requested_by"] = actorOf(actor)
-	s.notifier.Notify(notify.Event{Type: notify.TypeApprovalWaiting, Key: key, Class: notify.ClassAction, Recipients: recipientsOf(managers), Actor: actorOf(actor), Object: s.projectObject(project), Data: data})
+	s.notifier.Notify(notify.Event{Type: TypeApprovalWaiting, Key: key, Class: notify.ClassAction, Recipients: recipientsOf(managers), Actor: actorOf(actor), Object: s.projectObject(project), Data: data})
 }
 
 // resolveWaiting closes the approval notification of an allocation that was decided, withdrawn or moved (before is the allocation as it was), and tells whoever asked how it was decided.
@@ -152,7 +163,7 @@ func (s *Service) resolveWaiting(ctx context.Context, before model.Node, actor m
 		project = *p
 	}
 	data := allocationData(before, name)
-	s.notifier.Notify(notify.Event{Type: notify.TypeApprovalWaiting, Key: before.WaitingKey, Class: notify.ClassAction, Resolve: true, Recipients: recipientsOf(managers), Actor: actorOf(actor), Object: s.projectObject(project), Data: data})
+	s.notifier.Notify(notify.Event{Type: TypeApprovalWaiting, Key: before.WaitingKey, Class: notify.ClassAction, Resolve: true, Recipients: recipientsOf(managers), Actor: actorOf(actor), Object: s.projectObject(project), Data: data})
 }
 
 // notifyDecided tells the person who asked how an allocation request was decided.
@@ -175,7 +186,7 @@ func (s *Service) notifyDecided(ctx context.Context, before, after model.Node, d
 		data["reason"] = strings.TrimSpace(*reason)
 	}
 	key := fmt.Sprintf("approval-decided:%s:%d", after.ID, after.CurrentRevision())
-	s.notifier.Notify(notify.Event{Type: notify.TypeApprovalDecided, Key: key, Class: notify.ClassInfo, Recipients: recipientsOf(common.TokenList{"user:" + requester}), Actor: actorOf(actor), Object: s.projectObject(project), Data: data})
+	s.notifier.Notify(notify.Event{Type: TypeApprovalDecided, Key: key, Class: notify.ClassInfo, Recipients: recipientsOf(common.TokenList{"user:" + requester}), Actor: actorOf(actor), Object: s.projectObject(project), Data: data})
 }
 
 // requesterOf is who last asked for something on an allocation: the actor of its latest request entry.
@@ -201,7 +212,7 @@ func (s *Service) notifyShortened(ctx context.Context, alloc model.Node, project
 	if p, err := s.store.GetNode(ctx, project.ID); err == nil && p != nil {
 		data["project_limit"] = p.Limit
 	}
-	s.notifier.Notify(notify.Event{Type: notify.TypeAllocationShortened, Key: "allocation-shortened:" + alloc.ID, Class: notify.ClassDisruption, Recipients: recipientsOf(projectHolders(project), managers), Actor: actorOf(actor), Object: s.projectObject(project), Data: data})
+	s.notifier.Notify(notify.Event{Type: TypeAllocationShortened, Key: "allocation-shortened:" + alloc.ID, Class: notify.ClassDisruption, Recipients: recipientsOf(projectHolders(project), managers), Actor: actorOf(actor), Object: s.projectObject(project), Data: data})
 }
 
 // notifyEnding tells the owner and admins that their project ends soon.
@@ -210,5 +221,5 @@ func (s *Service) notifyEnding(project model.Node) {
 		return
 	}
 	data := map[string]any{"termination_date": *project.TerminationDate}
-	s.notifier.Notify(notify.Event{Type: notify.TypeProjectEnding, Key: "project-ending:" + project.ID + ":" + *project.TerminationDate, Class: notify.ClassAction, Recipients: recipientsOf(projectHolders(project)), Due: dueRFC3339(project.TerminationDate), Object: s.projectObject(project), Data: data})
+	s.notifier.Notify(notify.Event{Type: TypeProjectEnding, Key: "project-ending:" + project.ID + ":" + *project.TerminationDate, Class: notify.ClassAction, Recipients: recipientsOf(projectHolders(project)), Due: dueRFC3339(project.TerminationDate), Object: s.projectObject(project), Data: data})
 }

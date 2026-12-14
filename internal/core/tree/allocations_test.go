@@ -14,7 +14,7 @@ import (
 	"github.com/pfisterer/openstack-management-api/internal/core/model"
 	"github.com/pfisterer/openstack-management-api/internal/core/nodestore"
 	"github.com/pfisterer/openstack-management-api/internal/core/tree"
-	"github.com/pfisterer/openstack-management-api/internal/notify"
+	"github.com/pfisterer/cloud-self-service-golib/notify"
 	"go.uber.org/zap"
 )
 
@@ -492,7 +492,7 @@ func TestEnd_ExtendAtEveryBudgetOrWithoutOne(t *testing.T) {
 	if got := f.node(t, p.ID); got.Limit["cores"] != 2 || endOf(got) != "2027-03-31" {
 		t.Errorf("after its date the course has ended: %v %s", got.Limit, endOf(got))
 	}
-	if len(rec.ofType(notify.TypeAllocationShortened)) != 1 {
+	if len(rec.ofType(tree.TypeAllocationShortened)) != 1 {
 		t.Errorf("allocation.shortened = %+v", rec.events)
 	}
 	// The last allocation cannot be let go this way.
@@ -564,7 +564,7 @@ func TestNotify_ApprovalWaitingAndDecided(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := rec.ofType(notify.TypeApprovalWaiting)
+	w := rec.ofType(tree.TypeApprovalWaiting)
 	if len(w) != 1 || w[0].Resolve || len(w[0].Recipients) != 1 || w[0].Recipients[0].Group != "group:course" || w[0].Actor != "stud@x" {
 		t.Fatalf("approval.waiting = %+v", w)
 	}
@@ -572,11 +572,11 @@ func TestNotify_ApprovalWaitingAndDecided(t *testing.T) {
 	if _, err := f.svc.ApproveNode(a.ID, tree.ApproveNodeRequest{ExpectedRevision: new(a.CurrentRevision())}, model.UIActor("course@x"), courseMgr); err != nil {
 		t.Fatal(err)
 	}
-	w = rec.ofType(notify.TypeApprovalWaiting)
+	w = rec.ofType(tree.TypeApprovalWaiting)
 	if len(w) != 2 || !w[1].Resolve || w[1].Key != w[0].Key {
 		t.Errorf("the decision resolves it under the same key: %+v", w)
 	}
-	d := rec.ofType(notify.TypeApprovalDecided)
+	d := rec.ofType(tree.TypeApprovalDecided)
 	if len(d) != 1 || d[0].Class != notify.ClassInfo || d[0].Recipients[0].User != "stud@x" || d[0].Data["decision"] != "approved" {
 		t.Errorf("approval.decided = %+v", d)
 	}

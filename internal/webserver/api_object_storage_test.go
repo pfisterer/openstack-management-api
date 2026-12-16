@@ -249,8 +249,8 @@ func TestS3Credentials_ReadOnlyToken(t *testing.T) {
 	}
 }
 
-// Creating a key needs the person's own sign-in: not on behalf of somebody (X-Act-As), not with an API token. Listing and deleting stay allowed under X-Act-As.
-func TestS3Credentials_CreateNeedsOwnSignIn(t *testing.T) {
+// Creating a key is refused on behalf of somebody (X-Act-As) but allowed with the person's own writing API token. Listing and deleting stay allowed under X-Act-As.
+func TestS3Credentials_CreateNotOnBehalf(t *testing.T) {
 	keys := &fakeS3Keys{}
 	env := newObjectStorageEnv(t, keys, nil, false)
 	rr := do(t, env.h, http.MethodPost, "/v1/nodes/p_001/s3-credentials", userFaculty, nil)
@@ -281,14 +281,12 @@ func TestS3Credentials_CreateNeedsOwnSignIn(t *testing.T) {
 		h.ServeHTTP(rr, req)
 		return rr
 	}
+	// The person's own writing API token may create a key (scripts, later the Lakehouse).
 	rr = send(http.MethodPost)
-	assertStatus(t, rr, http.StatusForbidden)
-	if !strings.Contains(rr.Body.String(), "token_needs_sign_in") {
-		t.Errorf("API token: %s", rr.Body.String())
-	}
+	assertStatus(t, rr, http.StatusCreated)
 	assertStatus(t, send(http.MethodGet), http.StatusOK)
-	if len(keys.creds) != 0 {
-		t.Errorf("keys left: %+v", keys.creds)
+	if len(keys.creds) != 1 {
+		t.Errorf("keys after token create: %+v", keys.creds)
 	}
 }
 

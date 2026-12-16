@@ -18,13 +18,16 @@ import (
 // fakeCloud holds one project's resources; deleting removes them at once,
 // which is what the next pass would see.
 type fakeCloud struct {
-	servers  []osclient.ServerInfo
-	ips      []osclient.FloatingIPInfo
-	res      map[string][]osclient.Resource // backups, snapshots, volumes, images, routers, ports, networks, sgs
-	deleted  []string
-	project  bool // project deleted
-	fail     map[string]bool
-	detached []string
+	servers []osclient.ServerInfo
+	ips     []osclient.FloatingIPInfo
+	res     map[string][]osclient.Resource // backups, snapshots, volumes, images, routers, ports, networks, sgs
+	deleted []string
+	// revoked lists the S3 keys revoked, as user/project; revokeErr makes the revoking fail.
+	revoked   []string
+	revokeErr error
+	project   bool // project deleted
+	fail      map[string]bool
+	detached  []string
 
 	// Access: role assignments in the project and whether it is enabled.
 	members  []osclient.ProjectRole
@@ -74,6 +77,10 @@ func (f *fakeCloud) RemoveProjectMember(_, userID, _ string) error {
 	f.members = slices.DeleteFunc(f.members, func(m osclient.ProjectRole) bool { return m.UserID == userID })
 	f.deleted = append(f.deleted, "member:"+userID)
 	return nil
+}
+func (f *fakeCloud) RevokeEC2Credentials(userID, projectID string) (int, error) {
+	f.revoked = append(f.revoked, userID+"/"+projectID)
+	return 1, f.revokeErr
 }
 func (f *fakeCloud) UnassignGroupFromProject(_, groupID, _ string) error {
 	f.groups = slices.DeleteFunc(f.groups, func(g osclient.GroupProjectRole) bool { return g.GroupID == groupID })
@@ -432,6 +439,29 @@ func TestPurge_AccessFirst(t *testing.T) {
 	}
 	if purgePasses(t, f, 30) == 0 {
 		t.Fatalf("project never deleted: %v", f.deleted)
+	}
+}
+
+// Everyone removed from the retired project loses the S3 keys of that project, and a failing revoke does not hold the removal up.
+func TestPurge_AccessRevokesS3KeysOfEveryoneRemoved(t *testing.T) {
+	f := fullProject()
+	f.members = []osclient.ProjectRole{{UserID: "alice", RoleID: "r-member", RoleName: "member"}, {UserID: "bob", RoleID: "r-reader", RoleName: "reader"}}
+	f.revokeErr = errors.New("keystone down")
+	purge(f, purgeOptions{})
+	if !slices.Equal(f.revoked, []string{"alice/" + pid, "bob/" + pid}) {
+		t.Errorf("revoked = %v, want alice and bob for the project", f.revoked)
+	}
+	if !slices.Equal(f.deleted, []string{"member:alice", "member:bob"}) {
+		t.Errorf("deleted = %v, want both members removed despite the revoke error", f.deleted)
+	}
+}
+
+func TestPurge_DryRunRevokesNothing(t *testing.T) {
+	f := fullProject()
+	f.members = []osclient.ProjectRole{{UserID: "alice", RoleID: "r-member", RoleName: "member"}}
+	purge(f, purgeOptions{dryRun: true})
+	if len(f.revoked) != 0 {
+		t.Errorf("dry run revoked %v", f.revoked)
 	}
 }
 

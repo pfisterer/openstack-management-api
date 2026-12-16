@@ -137,6 +137,9 @@ func (c *OpenStackClient) syncProjectMembers(projectID string, desired []Desired
 			if err := c.RemoveProjectMember(projectID, e.userID, e.roleID); err != nil {
 				c.log.Warnw("Could not remove stale role",
 					"email", want.email, "role", e.roleName, "project_id", projectID, "error", err)
+			} else if !strings.EqualFold(want.roleName, OwnerKeystoneRole) {
+				// Demoted below member: the S3 keys of this project end with the role.
+				c.revokeAfterRemoval(e.userID, projectID)
 			}
 		}
 
@@ -188,14 +191,19 @@ func (c *OpenStackClient) syncProjectMembers(projectID string, desired []Desired
 			if _, keep := desiredMap[emailLower]; keep {
 				continue
 			}
+			removed := ""
 			for _, e := range entries {
 				if err := c.RemoveProjectMember(projectID, e.userID, e.roleID); err != nil {
 					c.log.Warnw("Could not remove member",
 						"email", emailLower, "role", e.roleName, "project_id", projectID, "error", err)
 				} else {
+					removed = e.userID
 					c.log.Infow("Removed member from project",
 						"email", emailLower, "role", e.roleName, "project_id", projectID)
 				}
+			}
+			if removed != "" {
+				c.revokeAfterRemoval(removed, projectID)
 			}
 		}
 	}

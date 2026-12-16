@@ -45,6 +45,7 @@ type purgeClient interface {
 	ListProjectMembers(projectID string) ([]osclient.ProjectRole, error)
 	ListProjectGroupRoles(projectID string) ([]osclient.GroupProjectRole, error)
 	RemoveProjectMember(projectID, userID, roleID string) error
+	RevokeEC2Credentials(userID, projectID string) (int, error)
 	UnassignGroupFromProject(projectID, groupID, roleID string) error
 	AddProjectMember(projectID, userID, roleID string) error
 	RoleIDByName(name string) (string, error)
@@ -372,7 +373,16 @@ func (p *purger) access(project osclient.ProjectInfo) bool {
 			continue
 		}
 		ready = false
-		p.do("member", m.UserID, m.RoleName, func() error { return p.c.RemoveProjectMember(p.projectID, m.UserID, m.RoleID) })
+		p.do("member", m.UserID, m.RoleName, func() error {
+			if err := p.c.RemoveProjectMember(p.projectID, m.UserID, m.RoleID); err != nil {
+				return err
+			}
+			// Their S3 keys of this project end with their access. A failure is logged and not a reason to hold the purge up: the project's keys are gone with the project in any case.
+			if _, err := p.c.RevokeEC2Credentials(m.UserID, p.projectID); err != nil {
+				p.log.Warnw("Purge: could not revoke EC2 credentials", "user_id", m.UserID, "error", err)
+			}
+			return nil
+		})
 	}
 	groups, err := p.c.ListProjectGroupRoles(p.projectID)
 	if err != nil {

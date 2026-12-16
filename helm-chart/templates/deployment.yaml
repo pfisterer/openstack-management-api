@@ -244,12 +244,15 @@ spec:
             - name: S3_PUBLIC_ENDPOINT
               value: {{ .publicEndpoint | quote }}
             {{- end }}
+            {{- if or .publicEndpoint .adminEndpoint }}
+            # The S3 region, shown with the public endpoint and used to sign the admin API's requests.
+            - name: RGW_REGION
+              value: {{ .region | default "DHBW-MA" | quote }}
+            {{- end }}
             {{- if .adminEndpoint }}
             # The RGW admin API (quota per project, measurement); all three of endpoint and keys, or none.
             - name: RGW_ADMIN_ENDPOINT
               value: {{ .adminEndpoint | quote }}
-            - name: RGW_REGION
-              value: {{ .region | default "DHBW-MA" | quote }}
             - name: RGW_ADMIN_ACCESS_KEY
               valueFrom:
                 secretKeyRef:

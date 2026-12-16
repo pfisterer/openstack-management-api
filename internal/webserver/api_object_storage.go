@@ -194,14 +194,14 @@ func listS3Credentials(cfg APIConfig) gin.HandlerFunc {
 // createS3Credential creates an S3 key for the caller in a project.
 //
 //	@Summary		Create an S3 key
-//	@Description	Creates an S3 key (Keystone EC2 credential) of the caller for the project's object storage and returns it with its secret. The secret is shown only here, once; it is neither stored nor logged by this service. The project's history records who created which access key. Who may: see listS3Credentials. Not with a read-only token.
+//	@Description	Creates an S3 key (Keystone EC2 credential) of the caller for the project's object storage and returns it with its secret. The secret is shown only here, once; it is neither stored nor logged by this service. The project's history records who created which access key. Who may: see listS3Credentials. Only in the person's own sign-in: refused (403) on behalf of another person (X-Act-As, code act_as_forbidden) and with an API token (code token_needs_sign_in), read-only or not.
 //	@Tags			object-storage
 //	@Produce		json
 //	@Security		Bearer
 //	@Param			id	path		string				true	"Project ID"
 //	@Success		201	{object}	S3CredentialCreated	"The new key with its secret."
 //	@Failure		401	{object}	map[string]any		"Unauthorized."
-//	@Failure		403	{object}	map[string]any		"Forbidden."
+//	@Failure		403	{object}	map[string]any		"Forbidden, acting on behalf of someone else, or authenticated with an API token."
 //	@Failure		404	{object}	map[string]any		"Not found."
 //	@Failure		409	{object}	map[string]any		"Project not active or not set up in OpenStack."
 //	@Failure		503	{object}	map[string]any		"Object storage or OpenStack not available."
@@ -209,6 +209,23 @@ func listS3Credentials(cfg APIConfig) gin.HandlerFunc {
 //	@Router			/v1/nodes/{id}/s3-credentials [post]
 func createS3Credential(cfg APIConfig) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if cfg.ObjectStorage == nil {
+			ginweb.AbortError(c, errObjectStorageOff)
+			return
+		}
+		auth, ok := caller(c)
+		if !ok {
+			return
+		}
+		// An S3 secret is a long-lived credential of the person that works without any session and is handed out only in the person's own portal session, like an API token (createToken): not to an admin acting on their behalf, who would hold a key that is the person and that the person never made, and not to an API token, through which a leaked token could turn itself into keys that outlive its expiry and its revocation.
+		if auth.OnBehalf() {
+			ginweb.AbortError(c, apierr.New(http.StatusForbidden, "act_as_forbidden", msg.T("Im Auftrag einer anderen Person lassen sich keine S3-Schlüssel erstellen; die Person muss ihren Schlüssel selbst erstellen.", "S3 keys cannot be created on behalf of another person; the person has to create their key themselves.")))
+			return
+		}
+		if auth.ViaAPIToken {
+			ginweb.AbortError(c, apierr.New(http.StatusForbidden, "token_needs_sign_in", msg.T("S3-Schlüssel lassen sich nur nach einer Anmeldung erstellen, nicht mit einem API-Token.", "S3 keys can only be created after signing in, not with an API token.")))
+			return
+		}
 		s, ok := cfg.s3Scope(c)
 		if !ok {
 			return

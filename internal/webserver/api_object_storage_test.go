@@ -12,6 +12,7 @@ import (
 
 	"github.com/pfisterer/openstack-management-api/internal/common"
 	"github.com/pfisterer/openstack-management-api/internal/core/model"
+	"github.com/pfisterer/openstack-management-api/internal/dev"
 	"github.com/pfisterer/openstack-management-api/internal/identity"
 	osclient "github.com/pfisterer/openstack-management-api/internal/provider/openstack/client"
 	"github.com/pfisterer/openstack-management-api/internal/provider/openstack/rgw"
@@ -94,24 +95,42 @@ func objectStorageNodes() []model.Node {
 	return nodes
 }
 
-// objectStorageRouter is the router over objectStorageNodes with object storage configured: keys, the given RGW admin (nil: none) and a catalogue with object-gb when withResource.
-func objectStorageRouter(t *testing.T, keys *fakeS3Keys, admin rgw.Admin, withResource bool) http.Handler {
+// objectStorageEnv is the routers over one tree of objectStorageNodes with object storage configured: keys, the given RGW admin (nil: none) and a catalogue with object-gb when withResource. h has the root admin signed in (others are reached by X-Act-As); as(user) has user signed in, which creating a key needs, since it is refused under X-Act-As.
+type objectStorageEnv struct {
+	h  http.Handler
+	as func(user string) http.Handler
+}
+
+func newObjectStorageEnv(t *testing.T, keys *fakeS3Keys, admin rgw.Admin, withResource bool) objectStorageEnv {
 	t.Helper()
 	tr := newTestTree(t, objectStorageNodes(), testAccounting)
-	return tr.router(func(c *webserver.SetupConfig) {
+	configure := func(c *webserver.SetupConfig) {
 		c.API.ObjectStorage = &webserver.ObjectStorageConfig{Endpoint: "https://s3.example:6780", Region: "DHBW-MA", Admin: admin, Keys: keys}
 		if withResource {
 			c.API.Catalog = common.StaticCatalog(osclient.CoreResources(append(append([]osclient.ManagedResource{}, managedResources...), objectGB)))
 		}
-	})
+	}
+	return objectStorageEnv{
+		h: tr.router(configure),
+		as: func(user string) http.Handler {
+			return tr.router(configure, func(c *webserver.SetupConfig) { c.AuthMiddleware = dev.DummyAuthMiddleware(user) })
+		},
+	}
+}
+
+// objectStorageRouter is newObjectStorageEnv's router with the root admin signed in.
+func objectStorageRouter(t *testing.T, keys *fakeS3Keys, admin rgw.Admin, withResource bool) http.Handler {
+	t.Helper()
+	return newObjectStorageEnv(t, keys, admin, withResource).h
 }
 
 // The owner and a direct member create keys and see them; the secret is in the answer of the creation and nowhere else.
 func TestS3Credentials_CreateAndList(t *testing.T) {
 	keys := &fakeS3Keys{}
-	h := objectStorageRouter(t, keys, nil, false)
+	env := newObjectStorageEnv(t, keys, nil, false)
+	h := env.h
 
-	rr := do(t, h, http.MethodPost, "/v1/nodes/p_001/s3-credentials", userFaculty, nil)
+	rr := do(t, env.as(userFaculty), http.MethodPost, "/v1/nodes/p_001/s3-credentials", "", nil)
 	assertStatus(t, rr, http.StatusCreated)
 	var created webserver.S3CredentialCreated
 	mustDecode(t, rr, &created)
@@ -121,7 +140,7 @@ func TestS3Credentials_CreateAndList(t *testing.T) {
 	if !strings.Contains(keys.creds[0].UserID, userFaculty) || keys.creds[0].ProjectID != "ks-p001" {
 		t.Errorf("key for %+v", keys.creds[0])
 	}
-	assertStatus(t, do(t, h, http.MethodPost, "/v1/nodes/p_001/s3-credentials", userMember, nil), http.StatusCreated)
+	assertStatus(t, do(t, env.as(userMember), http.MethodPost, "/v1/nodes/p_001/s3-credentials", "", nil), http.StatusCreated)
 
 	rr = do(t, h, http.MethodGet, "/v1/nodes/p_001/s3-credentials", userFaculty, nil)
 	assertStatus(t, rr, http.StatusOK)
@@ -155,14 +174,15 @@ func TestS3Credentials_CreateAndList(t *testing.T) {
 // A reader, a manager of the budget, a stranger: no keys. A project that is not active or has no Keystone project: a conflict.
 func TestS3Credentials_Refused(t *testing.T) {
 	keys := &fakeS3Keys{}
-	h := objectStorageRouter(t, keys, nil, false)
+	env := newObjectStorageEnv(t, keys, nil, false)
+	h := env.h
 	for _, user := range []string{userStudent, userCSAdmin, userRoot, userBio} {
-		assertStatus(t, do(t, h, http.MethodPost, "/v1/nodes/p_001/s3-credentials", user, nil), http.StatusForbidden)
+		assertStatus(t, do(t, env.as(user), http.MethodPost, "/v1/nodes/p_001/s3-credentials", "", nil), http.StatusForbidden)
 		assertStatus(t, do(t, h, http.MethodGet, "/v1/nodes/p_001/s3-credentials", user, nil), http.StatusForbidden)
 	}
-	assertStatus(t, do(t, h, http.MethodPost, "/v1/nodes/p_002/s3-credentials", userStudent, nil), http.StatusConflict)
+	assertStatus(t, do(t, env.as(userStudent), http.MethodPost, "/v1/nodes/p_002/s3-credentials", "", nil), http.StatusConflict)
 	assertStatus(t, do(t, h, http.MethodGet, "/v1/nodes/p_002/s3-credentials", userStudent, nil), http.StatusConflict)
-	assertStatus(t, do(t, h, http.MethodPost, "/v1/nodes/missing/s3-credentials", userFaculty, nil), http.StatusNotFound)
+	assertStatus(t, do(t, env.as(userFaculty), http.MethodPost, "/v1/nodes/missing/s3-credentials", "", nil), http.StatusNotFound)
 	if len(keys.creds) != 0 {
 		t.Errorf("keys were created: %+v", keys.creds)
 	}
@@ -171,10 +191,11 @@ func TestS3Credentials_Refused(t *testing.T) {
 // Only a key of one's own in this project can be deleted; anything else is 404 and nothing is deleted.
 func TestS3Credentials_Delete(t *testing.T) {
 	keys := &fakeS3Keys{}
-	h := objectStorageRouter(t, keys, nil, false)
-	assertStatus(t, do(t, h, http.MethodPost, "/v1/nodes/p_001/s3-credentials", userMember, nil), http.StatusCreated)  // AK1, the member's
-	assertStatus(t, do(t, h, http.MethodPost, "/v1/nodes/p_003/s3-credentials", userFaculty, nil), http.StatusCreated) // AK2, faculty's in p_003
-	assertStatus(t, do(t, h, http.MethodPost, "/v1/nodes/p_001/s3-credentials", userFaculty, nil), http.StatusCreated) // AK3, faculty's in p_001
+	env := newObjectStorageEnv(t, keys, nil, false)
+	h := env.h
+	assertStatus(t, do(t, env.as(userMember), http.MethodPost, "/v1/nodes/p_001/s3-credentials", "", nil), http.StatusCreated)  // AK1, the member's
+	assertStatus(t, do(t, env.as(userFaculty), http.MethodPost, "/v1/nodes/p_003/s3-credentials", "", nil), http.StatusCreated) // AK2, faculty's in p_003
+	assertStatus(t, do(t, env.as(userFaculty), http.MethodPost, "/v1/nodes/p_001/s3-credentials", "", nil), http.StatusCreated) // AK3, faculty's in p_001
 
 	assertStatus(t, do(t, h, http.MethodDelete, "/v1/nodes/p_001/s3-credentials/AK1", userFaculty, nil), http.StatusNotFound)
 	assertStatus(t, do(t, h, http.MethodDelete, "/v1/nodes/p_001/s3-credentials/AK2", userFaculty, nil), http.StatusNotFound)
@@ -225,6 +246,49 @@ func TestS3Credentials_ReadOnlyToken(t *testing.T) {
 	}
 	if len(keys.creds) != 0 {
 		t.Error("a key was created")
+	}
+}
+
+// Creating a key needs the person's own sign-in: not on behalf of somebody (X-Act-As), not with an API token. Listing and deleting stay allowed under X-Act-As.
+func TestS3Credentials_CreateNeedsOwnSignIn(t *testing.T) {
+	keys := &fakeS3Keys{}
+	env := newObjectStorageEnv(t, keys, nil, false)
+	rr := do(t, env.h, http.MethodPost, "/v1/nodes/p_001/s3-credentials", userFaculty, nil)
+	assertStatus(t, rr, http.StatusForbidden)
+	if !strings.Contains(rr.Body.String(), "act_as_forbidden") {
+		t.Errorf("act-as: %s", rr.Body.String())
+	}
+	assertStatus(t, do(t, env.as(userFaculty), http.MethodPost, "/v1/nodes/p_001/s3-credentials", "", nil), http.StatusCreated)
+	assertStatus(t, do(t, env.h, http.MethodGet, "/v1/nodes/p_001/s3-credentials", userFaculty, nil), http.StatusOK)
+	assertStatus(t, do(t, env.h, http.MethodDelete, "/v1/nodes/p_001/s3-credentials/AK1", userFaculty, nil), http.StatusNoContent)
+
+	const writeSecret = "os_mgt_write"
+	tr := newTestTree(t, objectStorageNodes(), testAccounting)
+	lookup := func(_ context.Context, secret string) (identity.TokenLookupResult, error) {
+		return identity.TokenLookupResult{Found: secret == writeSecret, Subject: userFaculty}, nil
+	}
+	resolve := func(_ context.Context, _ *common.UserClaims) (common.TokenList, error) {
+		return common.TokenList{"user:" + userFaculty}, nil
+	}
+	h := tr.router(func(c *webserver.SetupConfig) {
+		c.AuthMiddleware = identity.CombinedAuthMiddleware(nil, lookup, resolve, tr.log)
+		c.API.ObjectStorage = &webserver.ObjectStorageConfig{Endpoint: "https://s3.example", Region: "r", Keys: keys}
+	})
+	send := func(method string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/v1/nodes/p_001/s3-credentials", nil)
+		req.Header.Set("Authorization", "Bearer "+writeSecret)
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr
+	}
+	rr = send(http.MethodPost)
+	assertStatus(t, rr, http.StatusForbidden)
+	if !strings.Contains(rr.Body.String(), "token_needs_sign_in") {
+		t.Errorf("API token: %s", rr.Body.String())
+	}
+	assertStatus(t, send(http.MethodGet), http.StatusOK)
+	if len(keys.creds) != 0 {
+		t.Errorf("keys left: %+v", keys.creds)
 	}
 }
 

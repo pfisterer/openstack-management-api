@@ -1,11 +1,15 @@
 package reconciler
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"math"
+	"net"
+	"regexp"
+	"time"
 
 	"github.com/pfisterer/openstack-management-api/internal/common"
 	"github.com/pfisterer/openstack-management-api/internal/core/model"
@@ -17,28 +21,51 @@ import (
 // bytesPerGB is the size of a GB of object storage: 1024^3 bytes.
 const bytesPerGB = int64(1) << 30
 
+// rgwCallTimeout bounds each call to the RGW, so that an RGW that hangs costs a pass seconds and not the 30 s of the client for every call of every project.
+const rgwCallTimeout = 5 * time.Second
+
+// rgwPass is the state of the object storage across the projects of one pass: once the RGW has proven unreachable, the rest of the pass leaves it alone.
+type rgwPass struct{ down bool }
+
+// rgwUnreachable says that err is the RGW not answering (network error, timeout, 5xx) rather than refusing or not knowing the user, which a call for the next project may well get through.
+func rgwUnreachable(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) || serverStatus.MatchString(err.Error())
+}
+
+var serverStatus = regexp.MustCompile(`status 5\d\d`)
+
 // rgwOutcome is what a pass found out for the object storage of one project.
 type rgwOutcome struct {
-	// InUse is the used GB per rgw_quota resource, rounded up; a resource whose user does not exist yet or could not be read is absent, which leaves its stored value alone.
+	// InUse is the used GB per rgw_quota resource: the measurement, or for a resource not measured now (user missing, error, RGW skipped) the value stored on the leaf, since a binding's InUse is replaced wholesale by the observation and a missing entry would make the charge fall back to the limit.
 	InUse common.ProjectQuota
+	// measured says that at least one resource was read in this pass.
+	measured bool
 	// Overcommitted says that a resource marked OSOvercommitCheck holds more than its limit.
 	Overcommitted bool
-	// Attempted are the resources the pass tried, whose sync errors are cleared or set by Errs.
+	// Attempted are the resources the pass tried, whose sync errors are cleared or set by Errs; none when the RGW was skipped.
 	Attempted []string
 	// Errs are the sync errors of the resources that failed.
 	Errs map[string]model.SyncError
 }
 
-// addTo puts the measurement of the object storage into the observation of the project.
-func (o rgwOutcome) addTo(m *tree.Observation) {
+// observation puts the object storage into the observation m of OpenStack for a leaf whose stored binding is b and returns the one to apply. Without m (the quota detail could not be read) a measurement still goes into an observation made from the stored binding, so it is not lost and the other stored usage is not replaced; with nothing measured and no m the result is nil, which leaves the binding alone.
+func (o rgwOutcome) observation(m *tree.Observation, b model.Binding) *tree.Observation {
+	if m == nil {
+		if !o.measured {
+			return nil
+		}
+		m = &tree.Observation{Overcommitted: b.Overcommitted, InUse: maps.Clone(b.InUse)}
+	}
 	if len(o.InUse) == 0 {
-		return
+		return m
 	}
 	if m.InUse == nil {
 		m.InUse = common.ProjectQuota{}
 	}
 	maps.Copy(m.InUse, o.InUse)
 	m.Overcommitted = m.Overcommitted || o.Overcommitted
+	return m
 }
 
 // quotaBytes is the RGW user quota for a limit in GB: negative (quota off) for an unlimited or any negative limit, 0 bytes for 0, and at most math.MaxInt64 for a limit too large to count in bytes.
@@ -64,15 +91,35 @@ func usedGB(bytes int64) int {
 	return int(min(gb, math.MaxInt32))
 }
 
-// syncRGW sets the user quota of the project's RGW user for each rgw_quota resource of the catalogue and reads what the user stores. The user is the bare Keystone project ID; it does not exist before the project's first access, which is skipped without an error and tried again in the next pass. Any other failure is a sync error of the resource and does not stop the pass. Nothing happens without a client, without such a resource, or in a dry run.
-func (r *Reconciler) syncRGW(ctx context.Context, limit common.ProjectQuota, projectID string) rgwOutcome {
+// syncRGW sets the user quota of the project's RGW user for each rgw_quota resource of the catalogue and reads what the user stores. The user is the bare Keystone project ID; it does not exist before the project's first access, which is skipped without an error and tried again in the next pass. Any other failure is a sync error of the resource and does not stop the pass; an RGW that does not answer also makes pass skip it for the remaining projects. Nothing happens without a client, without such a resource, or in a dry run.
+func (r *Reconciler) syncRGW(ctx context.Context, pass *rgwPass, leaf model.Node, projectID string) rgwOutcome {
 	var out rgwOutcome
 	defs := osclient.RGWQuotaResources(r.resources())
 	if r.cfg.RGW == nil || len(defs) == 0 || r.cfg.DryRun {
 		return out
 	}
+	limit := leaf.EffectiveLimit()
+	stored := leaf.Binding(osclient.Provider).InUse
+	carry := func(def osclient.ManagedResource) {
+		if v, ok := stored[def.ID]; ok {
+			if out.InUse == nil {
+				out.InUse = common.ProjectQuota{}
+			}
+			out.InUse[def.ID] = v
+		}
+	}
+	if pass.down {
+		for _, def := range defs {
+			carry(def)
+		}
+		return out
+	}
+	timeout := cmp.Or(r.rgwTimeout, rgwCallTimeout)
 	fail := func(def osclient.ManagedResource, err error) {
 		r.log.Warnw("Object storage sync failed", "os_project_id", projectID, "resource", def.ID, "error", err)
+		if rgwUnreachable(err) {
+			pass.down = true
+		}
 		wrapped := &osclient.QuotaUpdateError{Service: osclient.QuotaServiceRGW, Err: err}
 		if out.Errs == nil {
 			out.Errs = map[string]model.SyncError{}
@@ -81,20 +128,26 @@ func (r *Reconciler) syncRGW(ctx context.Context, limit common.ProjectQuota, pro
 	}
 	for _, def := range defs {
 		out.Attempted = append(out.Attempted, def.ID)
-		if err := r.cfg.RGW.SetUserQuota(ctx, projectID, quotaBytes(limit[def.ID])); err != nil {
-			if !errors.Is(err, rgw.ErrNoSuchUser) {
-				fail(def, fmt.Errorf("set quota: %w", err))
-			}
+		if pass.down {
+			carry(def)
 			continue
 		}
-		usage, err := r.cfg.RGW.UserStats(ctx, projectID)
+		callCtx, cancel := context.WithTimeout(ctx, timeout)
+		err := r.cfg.RGW.SetUserQuota(callCtx, projectID, quotaBytes(limit[def.ID]))
+		var usage rgw.Usage
+		if err == nil {
+			usage, err = r.cfg.RGW.UserStats(callCtx, projectID)
+		}
+		cancel()
 		if err != nil {
 			if !errors.Is(err, rgw.ErrNoSuchUser) {
-				fail(def, fmt.Errorf("read usage: %w", err))
+				fail(def, fmt.Errorf("object storage: %w", err))
 			}
+			carry(def)
 			continue
 		}
 		used := usedGB(usage.Bytes)
+		out.measured = true
 		if out.InUse == nil {
 			out.InUse = common.ProjectQuota{}
 		}

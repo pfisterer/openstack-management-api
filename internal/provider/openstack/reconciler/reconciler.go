@@ -193,6 +193,8 @@ type Reconciler struct {
 	nodes    TreeSync
 	osClient *osclient.OpenStackClient
 	cfg      Config
+	// rgwTimeout bounds each call to the RGW; zero is rgwCallTimeout.
+	rgwTimeout time.Duration
 	// catalog is read through resources(): root admins add and withdraw
 	// availabilities while the reconciler runs (package catalog).
 	catalog      osclient.ManagedCatalog
@@ -460,6 +462,9 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Counters, error) {
 	// the first one keeps it, the second is treated as having none.
 	claimedOSProjects := make(map[string]string, len(activeLeaves))
 
+	// What the RGW did in this pass: once it does not answer, the remaining projects skip it.
+	rgwState := &rgwPass{}
+
 	for _, leaf := range activeLeaves {
 		description := buildDescription(leaf, budgetPath(budgetByID, leaf))
 		osProject, hasProject := osProjectByResourceID[leaf.ID]
@@ -488,19 +493,19 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Counters, error) {
 			r.syncMembers(leaf, created.ID)
 			r.syncGroupAssignments(leaf, created.ID, groupTokenToOSID)
 			// The quota of the object storage, in the same pass: its user usually does not exist yet, then the next pass sets it.
-			objects := r.syncRGW(ctx, leaf.EffectiveLimit(), created.ID)
+			objects := r.syncRGW(ctx, rgwState, leaf, created.ID)
 			r.recordSyncErrors(ctx, leaf, objects.Attempted, objects.Errs)
 		} else {
 			m, err := r.syncQuota(leaf, osProject, description)
-			objects := r.syncRGW(ctx, leaf.EffectiveLimit(), osProject.ID)
+			objects := r.syncRGW(ctx, rgwState, leaf, osProject.ID)
 			if err != nil {
 				r.log.Warnw("Failed to sync quota for leaf", "node_id", leaf.ID, "os_project_id", osProject.ID, "error", err)
 				r.recordSyncErrors(ctx, leaf, slices.Concat(resourceIDs(quotaDefs(r.resources())), objects.Attempted), mergeSyncErrors(quotaSyncErrors(r.resources(), err), objects.Errs))
 				continue
 			}
+			m = objects.observation(m, leaf.Binding(osclient.Provider))
 			if m != nil {
 				m.GrantUse = projectGrantUse(r.resources(), grantUse, osProject.ID)
-				objects.addTo(m)
 			}
 			if tree.Observe(&leaf, osclient.Provider, osProject.ID, m) && !r.cfg.DryRun {
 				r.persistOSSyncState(ctx, leaf.ID, osProject.ID, m)

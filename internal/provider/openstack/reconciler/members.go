@@ -190,7 +190,7 @@ func collectGroupTokens(leaves []model.Node) map[string]struct{} {
 // and returns a map of groupToken → Keystone group ID for use in project assignment.
 // Non-fatal: errors for individual groups are logged but do not abort the run.
 //
-// It also returns the role provider's answer per group token, the emails in lower case, from the very query that fills the Keystone group: what sweepS3Keys decides by. A token is missing when that answer is unknown: the role provider failed for it or there is none, or the Keystone group could not be looked up or created, is not ours, or was not created in a dry run.
+// It also returns the role provider's answer per group token, the emails in lower case, from the very query that fills the Keystone group: what sweepS3Keys decides by. A token is missing when that answer is unknown: the role provider failed for it or there is none, it answered with an empty member list (a bad sync-source import can empty a group, and a deleted key cannot be restored), or the Keystone group could not be looked up or created, is not ours, or was not created in a dry run.
 func (r *Reconciler) syncGroups(ctx context.Context, activeLeaves []model.Node, res *Counters) (map[string]string, map[string]map[string]struct{}) {
 	if r.osClient == nil {
 		return nil, nil
@@ -252,13 +252,18 @@ func (r *Reconciler) syncGroups(ctx context.Context, activeLeaves []model.Node, 
 // returned by the role provider for that group token.
 // Non-fatal: errors for individual users are logged and skipped.
 //
-// It returns the role provider's answer as a set of emails in lower case, and false when the role provider did not answer. The answer counts even when the Keystone side of the sync fails afterwards: it is who is in the group.
+// It returns the role provider's answer as a set of emails in lower case, and false when that answer is unknown for the sweep: the role provider did not answer, or answered with an empty member list, which is logged once as a warning. The Keystone group is synced to an empty answer all the same (that heals itself with the next import). A known answer counts even when the Keystone side of the sync fails afterwards: it is who is in the group.
 func (r *Reconciler) syncGroupMembers(ctx context.Context, groupToken, groupName, groupID string, res *Counters) (map[string]struct{}, bool) {
 	desiredEmails, err := r.roleProvider.GetGroupUsers(ctx, groupToken)
 	if err != nil {
 		r.log.Warnw("Could not fetch group users from role provider",
 			"group", groupName, "error", err)
 		return nil, false
+	}
+	known := len(desiredEmails) > 0
+	if !known {
+		r.log.Warnw("Role provider answered with an empty member list, keeping the S3 keys of the group",
+			"group", groupName)
 	}
 	members := make(map[string]struct{}, len(desiredEmails))
 	for _, email := range desiredEmails {
@@ -290,7 +295,7 @@ func (r *Reconciler) syncGroupMembers(ctx context.Context, groupToken, groupName
 
 	if r.cfg.DryRun {
 		res.GroupsSynced++
-		return members, true
+		return members, known
 	}
 
 	// Fetch current group members.
@@ -298,7 +303,7 @@ func (r *Reconciler) syncGroupMembers(ctx context.Context, groupToken, groupName
 	if err != nil {
 		r.log.Warnw("Could not list current group members, skipping sync",
 			"group", groupName, "group_id", groupID, "error", err)
-		return members, true
+		return members, known
 	}
 	currentSet := make(map[string]struct{}, len(currentUserIDs))
 	for _, id := range currentUserIDs {
@@ -332,7 +337,7 @@ func (r *Reconciler) syncGroupMembers(ctx context.Context, groupToken, groupName
 	}
 
 	res.GroupsSynced++
-	return members, true
+	return members, known
 }
 
 // syncGroupAssignments reconciles the Keystone group role assignments for a

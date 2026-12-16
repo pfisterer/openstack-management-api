@@ -233,3 +233,33 @@ func TestSyncGroupMembers_ReportsTheRoleProvidersAnswer(t *testing.T) {
 		t.Errorf("failed role provider: members %v (%v), want unknown", got, ok)
 	}
 }
+
+// An empty answer (HTTP 200, no members) is unknown for the sweep, because a bad sync-source import can empty a group and a deleted key cannot be restored; the Keystone group is still synced, and a non-empty answer is reported as before. A sweep over the resulting map keeps a key held only through that group.
+func TestSyncGroupMembers_EmptyAnswerIsUnknownForTheSweep(t *testing.T) {
+	r := testReconciler(nil, Config{DryRun: true})
+	r.roleProvider = groupUsers{users: map[string][]string{"group:g1": {}, "group:g2": {"a@x.de"}}}
+	var res Counters
+
+	groupMembers := map[string]map[string]struct{}{}
+	for _, token := range []string{"group:g1", "group:g2"} {
+		if got, ok := r.syncGroupMembers(context.Background(), token, "managed-"+token, "gid", &res); ok {
+			groupMembers[token] = got
+		}
+	}
+	if _, in := groupMembers["group:g1"]; in {
+		t.Errorf("empty answer reported as known: %v", groupMembers)
+	}
+	if len(groupMembers["group:g2"]) != 1 {
+		t.Errorf("non-empty answer: %v", groupMembers)
+	}
+	if res.GroupsSynced != 2 {
+		t.Errorf("the Keystone group sync was skipped: %d synced, want 2", res.GroupsSynced)
+	}
+
+	sw, store, ec2 := s3Reconciler(Config{})
+	leaf := s3Leaf(model.StatusApproved, []common.AuthorizedUser{member("group:g1")}, s3Key("acc-a", "u-a", "a@x.de"))
+	sw.sweepS3Keys(context.Background(), leaf, groupMembers, &res)
+	if len(ec2.deleted) != 0 || len(store.removed) != 0 {
+		t.Fatalf("deleted %v, removed %v, want the key kept", ec2.deleted, store.removed)
+	}
+}

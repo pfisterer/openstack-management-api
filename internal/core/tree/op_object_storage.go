@@ -122,6 +122,10 @@ func (s *Service) RecordS3Credential(id, provider, event string, key model.S3Key
 		entry := model.NewHistoryEntry(event, actor, n.Status)
 		entry.Reason = new(key.Access)
 		n.History = append(slices.Clone(n.History), entry)
+		if event == EventS3CredentialDeleted && !slices.ContainsFunc(n.Binding(provider).S3Keys, func(k model.S3Key) bool { return k.Access == key.Access }) {
+			// Nothing remembered to forget: EditBinding would only create an empty binding where there is none.
+			return nil
+		}
 		n.EditBinding(provider, func(b *model.Binding) {
 			keys := slices.DeleteFunc(slices.Clone(b.S3Keys), func(k model.S3Key) bool { return k.Access == key.Access })
 			if event == EventS3CredentialCreated {

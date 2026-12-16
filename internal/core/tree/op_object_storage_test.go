@@ -115,6 +115,27 @@ func TestObjectStorageScope_NotActive(t *testing.T) {
 	}
 }
 
+// Deleting a key the project does not remember writes the history entry but creates no binding of the provider where there is none.
+func TestRecordS3Credential_DeleteOfAForgottenKeyMakesNoBinding(t *testing.T) {
+	f := objectStorageFixture(t)
+	n := mustGet(t, f.svc, f.project.ID)
+	n.Bindings = nil
+	if err := f.store.UpsertNode(context.Background(), n); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.RecordS3Credential(f.project.ID, "openstack", tree.EventS3CredentialDeleted, model.S3Key{Access: "AKX"}, model.UIActor("mem@x")); err != nil {
+		t.Fatal(err)
+	}
+	n = mustGet(t, f.svc, f.project.ID)
+	if _, ok := n.Bindings["openstack"]; ok {
+		t.Errorf("an empty binding was created: %+v", n.Bindings)
+	}
+	h := n.History
+	if len(h) == 0 || h[len(h)-1].Event != "s3_credential_deleted" || h[len(h)-1].Reason == nil || *h[len(h)-1].Reason != "AKX" {
+		t.Errorf("history %+v", h)
+	}
+}
+
 // Creating and deleting a key is in the project's history with the access key, and the key is remembered on the project's binding (without a secret) until it is deleted; the time of creation comes back with the scope.
 func TestRecordS3Credential(t *testing.T) {
 	f := objectStorageFixture(t)

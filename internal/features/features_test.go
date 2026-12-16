@@ -32,7 +32,7 @@ func TestGates(t *testing.T) {
 		}
 	}
 	all := g.For(member)
-	if !all["assistant"] || !all["latex"] || !all[Storage] || all["estimator"] || all["closed"] || len(all) != 6 {
+	if !all["assistant"] || !all[Storage] || all["estimator"] || all["closed"] || len(all) != 5 {
 		t.Errorf("For: %v", all)
 	}
 }

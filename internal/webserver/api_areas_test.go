@@ -98,7 +98,7 @@ func TestLaTeXProjectsWithoutTokens(t *testing.T) {
 	}
 }
 
-// GET /v1/areas/latex/access: a service token and the person's tokens, canonical; the answer is LaTeXAccess's (the feature gate plays no part).
+// GET /v1/areas/latex/access: a service token and the person's tokens, canonical; the answer is LaTeXAccess's.
 func TestLaTeXAccess(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	var asked []common.TokenList

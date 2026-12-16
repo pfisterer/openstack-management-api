@@ -87,6 +87,8 @@ type ConfigResponse struct {
 	Assistant string `json:"assistant,omitempty" enums:"read_only"`
 	// Features says which feature gates (package features) are open to the caller: every gate this version knows and every configured one, true when the caller may see it. The UI hides a feature whose gate is false; the API behind it does not check gates.
 	Features map[string]bool `json:"features"`
+	// ObjectStorage is the S3 object storage: endpoint, region and whether it is limited and measured per project. Absent when it is not offered here.
+	ObjectStorage *ObjectStorageInfo `json:"objectStorage,omitempty"`
 }
 
 // RetirementConfig is what happens to a released project here: whether it is
@@ -143,6 +145,11 @@ type APIService interface {
 	AttributesVisible(n *model.Node, userTokens common.TokenList) (bool, error)
 	PromoteNode(id string, req tree.PromoteNodeRequest, actor model.Actor, userTokens common.TokenList) (model.Node, error)
 	DeleteNode(id string, actor model.Actor, userTokens common.TokenList) error
+
+	// Object storage (api_object_storage.go)
+	ObjectStorageView(id, provider string, userTokens common.TokenList) (tree.ObjectStorageProject, error)
+	ObjectStorageScope(id, provider, userEmail string) (tree.ObjectStorageProject, error)
+	RecordS3Credential(id, event, access string, actor model.Actor) error
 }
 
 // APIConfig configures API route registration.
@@ -182,6 +189,8 @@ type APIConfig struct {
 	Assistant *AssistantConfig
 	// Features are the feature gates (package features): /v1/config says per caller which are open, and the UI hides what is closed. UI-only, the API behind a feature stays open.
 	Features features.Gates
+	// ObjectStorage is the object storage (api_object_storage.go); nil when S3_PUBLIC_ENDPOINT is not set, which answers its routes with 503 and leaves it out of /v1/config.
+	ObjectStorage *ObjectStorageConfig
 	// Log receives the detail of internal errors, which callers only see as "Interner Fehler." (code internal). SetupGinWebserver fills it in.
 	Log *zap.SugaredLogger
 }
@@ -350,6 +359,7 @@ func RegisterApiRoutes(v1 *gin.RouterGroup, cfg APIConfig, log *zap.SugaredLogge
 		nodes.DELETE("/:id/external-groups/:groupId", removeNodeExternalGroup(cfg))
 		nodes.GET("/:id/usage", getNodeUsage(cfg))
 		nodes.POST("/:id/promote", promoteNode(cfg))
+		registerObjectStorageRoutes(nodes, cfg)
 	}
 
 	est := v1.Group("/estimate")
@@ -465,6 +475,7 @@ func getConfig(cfg APIConfig) gin.HandlerFunc {
 			OpenstackDashboardURL: cfg.OpenstackDashboardURL,
 			Retirement:            cfg.Retirement,
 			Features:              cfg.Features.For(auth.EffectiveTokens),
+			ObjectStorage:         cfg.objectStorageInfo(),
 		}
 		if cfg.Assistant != nil && cfg.Assistant.Agent != nil {
 			config.Assistant = "read_only"

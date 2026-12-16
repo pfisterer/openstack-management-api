@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -377,6 +378,14 @@ func RunApplication() {
 		go syncer.Run(ctx)
 	}
 
+	// The admin client of the object storage, shared by the reconciler (quota, measurement) and the API (overview); nil (not a typed nil) when it is not configured, which switches quota and measurement off.
+	var rgwAdmin rgw.Admin
+	if config.RGW.AdminEnabled() {
+		rgwAdmin = rgw.New(config.RGW.AdminEndpoint, config.RGW.AccessKey, config.RGW.SecretKey, config.RGW.Region, nil)
+	}
+	// The reconciler's OpenStack connection once it is up, for the S3 keys of the API (s3Keys).
+	var liveOpenStack atomic.Pointer[osclient.OpenStackClient]
+
 	// A local ReconcilerAPI variable avoids passing a typed nil as the interface,
 	// which would make cfg.Reconciler != nil even when no reconciler exists.
 	var reconcilerAPI webserver.ReconcilerAPI
@@ -423,10 +432,7 @@ func RunApplication() {
 				ManagedProjectTag:        config.Reconciler.ManagedProjectTag,
 				StatusTagPrefix:          config.Reconciler.StatusTagPrefix,
 			}
-			// The admin client of the object storage; nil (not a typed nil) when it is not configured, which switches quota and measurement off.
-			if config.RGW.AdminEnabled() {
-				reconcilerCfg.RGW = rgw.New(config.RGW.AdminEndpoint, config.RGW.AccessKey, config.RGW.SecretKey, config.RGW.Region, nil)
-			}
+			reconcilerCfg.RGW = rgwAdmin
 			rec := reconciler.New(treeSvc.ProviderSync(osclient.Provider), osClient, reconcilerCfg, config.ProjectDefinitions, roleProvider, logger)
 			rec.UseCatalog(resourceCatalog)
 			if config.Reconciler.UsageEnabled {
@@ -434,6 +440,7 @@ func RunApplication() {
 				books.BackfillDays = config.Reconciler.UsageBackfillDays
 				rec.SetUsage(books, reconciler.NewUsageSource(osClient, config.Reconciler.UsagePublicNetworks))
 			}
+			liveOpenStack.Store(osClient)
 			return rec, nil
 		}, logger)
 		var _ webserver.ReconcilerAPI = supervisor
@@ -560,6 +567,7 @@ func RunApplication() {
 			Estimate:              estimateAPI,
 			Assistant:             assistantAPI,
 			Features:              config.FeatureGates,
+			ObjectStorage:         objectStorageConfig(config.RGW, config.Reconciler.Enabled, rgwAdmin, &liveOpenStack),
 		},
 		Tokens: webserver.TokenConfig{
 			Service: apiTokens,
@@ -696,4 +704,65 @@ func measuredFrom(rep aiaas.UsageProfiles) *estimate.Measured {
 		}
 	}
 	return m
+}
+
+// objectStorageConfig is the object storage of the API: only with S3_PUBLIC_ENDPOINT set; the S3 keys only with the reconciler, whose OpenStack connection they use.
+func objectStorageConfig(c RGWConfig, reconcilerEnabled bool, admin rgw.Admin, live *atomic.Pointer[osclient.OpenStackClient]) *webserver.ObjectStorageConfig {
+	if c.PublicEndpoint == "" {
+		return nil
+	}
+	out := &webserver.ObjectStorageConfig{Endpoint: c.PublicEndpoint, Region: c.Region, Admin: admin}
+	if reconcilerEnabled {
+		out.Keys = s3Keys{live: live}
+	}
+	return out
+}
+
+// s3Keys is Keystone's side of S3 keys (webserver.S3KeysAPI) over the reconciler's OpenStack connection; catalog.ErrUnavailable while it connects.
+type s3Keys struct {
+	live *atomic.Pointer[osclient.OpenStackClient]
+}
+
+func (k s3Keys) client() (*osclient.OpenStackClient, error) {
+	if c := k.live.Load(); c != nil {
+		return c, nil
+	}
+	return nil, catalog.ErrUnavailable
+}
+
+// KeystoneUserID finds the person's Keystone user, or creates it as the member sync would (FindOrCreateUser, federated where so configured): Keystone offers no lookup that honours the federation the same way, and the person is owner or member of a project, so the reconciler creates the user anyway.
+func (k s3Keys) KeystoneUserID(email string) (string, error) {
+	c, err := k.client()
+	if err != nil {
+		return "", err
+	}
+	u, err := c.FindOrCreateUser(email)
+	if err != nil {
+		return "", err
+	}
+	return u.ID, nil
+}
+
+func (k s3Keys) ListEC2Credentials(userID, projectID string) ([]osclient.EC2Credential, error) {
+	c, err := k.client()
+	if err != nil {
+		return nil, err
+	}
+	return c.ListEC2Credentials(userID, projectID)
+}
+
+func (k s3Keys) CreateEC2Credential(userID, projectID string) (osclient.EC2Credential, error) {
+	c, err := k.client()
+	if err != nil {
+		return osclient.EC2Credential{}, err
+	}
+	return c.CreateEC2Credential(userID, projectID)
+}
+
+func (k s3Keys) DeleteEC2Credential(userID, access string) error {
+	c, err := k.client()
+	if err != nil {
+		return err
+	}
+	return c.DeleteEC2Credential(userID, access)
 }

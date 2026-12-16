@@ -43,6 +43,10 @@ var routeDecisions = map[string]mcptest.Route{
 	"DELETE /v1/nodes/:id/external-groups/:groupId": {Omitted: "a group given access in OpenStack is removed in the UI, where the person sees who loses access"},
 	"GET /v1/nodes/:id/usage":                       {Omitted: "usage reports are not offered to an agent yet"},
 	"POST /v1/nodes/:id/promote":                    {Tools: []string{"adopt_imported_project"}},
+	"GET /v1/nodes/:id/s3-credentials":              {Omitted: "S3-Schlüssel nur im Portal (Secret einmalig)"},
+	"POST /v1/nodes/:id/s3-credentials":             {Omitted: "S3-Schlüssel nur im Portal (Secret einmalig)"},
+	"DELETE /v1/nodes/:id/s3-credentials/:access":   {Omitted: "S3-Schlüssel nur im Portal (Secret einmalig)"},
+	"GET /v1/nodes/:id/object-storage":              {Omitted: "the object storage page of the portal, next to the S3 keys (S3-Schlüssel nur im Portal); no MCP tools for object storage in this step"},
 
 	"GET /v1/estimate/options":   {Tools: []string{"estimate_options"}},
 	"POST /v1/estimate":          {Tools: []string{"estimate_resources"}},

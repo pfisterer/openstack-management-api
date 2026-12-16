@@ -512,6 +512,8 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Counters, error) {
 			if err != nil {
 				r.log.Warnw("Failed to sync quota for leaf", "node_id", leaf.ID, "os_project_id", osProject.ID, "error", err)
 				r.recordSyncErrors(ctx, leaf, slices.Concat(resourceIDs(quotaDefs(r.resources())), objects.Attempted), mergeSyncErrors(quotaSyncErrors(r.resources(), err), objects.Errs))
+				// The keys do not depend on the quota: a project whose quota keeps failing still has them taken back on every pass.
+				r.sweepS3Keys(ctx, leaf, groupMembers, &res)
 				continue
 			}
 			m = objects.observation(m, leaf.Binding(osclient.Provider))

@@ -235,7 +235,7 @@ func createS3Credential(cfg APIConfig) gin.HandlerFunc {
 		}
 		createdAt := time.Now().UTC().Format(time.RFC3339)
 		// The key exists now; a history that could not be written is logged rather than answered, or the secret would be lost with a key nobody knows of. The project remembers the key without its secret, so it can be taken back from someone who may no longer hold it.
-		key := model.S3Key{Access: cr.Access, UserID: s.userID, Email: strings.ToLower(s.auth.UserEmail), CreatedAt: createdAt}
+		key := model.S3Key{Access: cr.Access, UserID: s.userID, Email: strings.ToLower(strings.TrimSpace(s.auth.UserEmail)), CreatedAt: createdAt}
 		if err := cfg.Service.RecordS3Credential(s.project.ID, osclient.Provider, tree.EventS3CredentialCreated, key, uiActor(s.auth)); err != nil {
 			cfg.Log.Warnw("Could not record the S3 key in the project", "node_id", s.project.ID, "access", cr.Access, "error", err)
 		}

@@ -9,10 +9,11 @@ import (
 	"github.com/pfisterer/openstack-management-api/internal/core/model"
 )
 
-// The history events of S3 keys: a person created or deleted one of their keys of the project. The entry's Reason holds the access key, never the secret.
+// The history events of S3 keys: a person created or deleted one of their keys of the project, or the reconciler took one back from a person who may no longer hold it (ProviderSync.RemoveS3Key). The entry's Reason holds the access key, never the secret.
 const (
 	EventS3CredentialCreated = "s3_credential_created"
 	EventS3CredentialDeleted = "s3_credential_deleted"
+	EventS3CredentialRevoked = "s3_credential_revoked"
 )
 
 // ObjectStorageProject is a project as its object storage sees it.

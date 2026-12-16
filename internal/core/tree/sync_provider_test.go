@@ -341,3 +341,37 @@ func TestProviderSync_RecordSyncErrors(t *testing.T) {
 		t.Fatalf("not cleared: %+v", got)
 	}
 }
+
+// Taking back an S3 key drops it from the provider's binding and writes why into the history, with the access key; a key the binding no longer remembers writes nothing.
+func TestProviderSync_RemoveS3Key(t *testing.T) {
+	ctx := context.Background()
+	keys := []model.S3Key{{Access: "acc-1", UserID: "u-1", Email: "a@x"}, {Access: "acc-2", UserID: "u-2", Email: "b@x"}}
+	p, store := providerSyncWith(t, model.Node{ID: "p_1", Kind: model.KindProject, Status: model.StatusApproved,
+		Bindings: map[string]model.Binding{"openstack": {ExternalID: "os-1", S3Keys: keys}}})
+
+	if err := p.RemoveS3Key(ctx, "p_1", "acc-1"); err != nil {
+		t.Fatal(err)
+	}
+	n := nodeIn(t, store, "p_1")
+	if got := n.Binding("openstack").S3Keys; len(got) != 1 || got[0].Access != "acc-2" {
+		t.Fatalf("remembered keys = %+v, want only acc-2", got)
+	}
+	if len(n.History) != 1 {
+		t.Fatalf("history = %+v, want one entry", n.History)
+	}
+	h := n.History[0]
+	if h.Event != EventS3CredentialRevoked || h.Reason == nil || *h.Reason != "acc-1" || h.Via != model.ChannelReconciler {
+		t.Errorf("history entry = %+v", h)
+	}
+
+	if err := p.RemoveS3Key(ctx, "p_1", "acc-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.RemoveS3Key(ctx, "p_1", "acc-2"); err != nil {
+		t.Fatal(err)
+	}
+	n = nodeIn(t, store, "p_1")
+	if n.Binding("openstack").S3Keys != nil || len(n.History) != 2 {
+		t.Errorf("after removing acc-1 again and acc-2: keys %+v, history %d entries, want none and 2", n.Binding("openstack").S3Keys, len(n.History))
+	}
+}

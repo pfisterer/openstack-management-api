@@ -300,6 +300,26 @@ func (p *ProviderSync) RemoveRetired(ctx context.Context, leafID string) (bool, 
 	return false, err
 }
 
+// RemoveS3Key forgets the S3 key with the access key on the leaf's binding of this provider, after the provider took it back from a person who may no longer hold it, and writes EventS3CredentialRevoked with the access key into the history, in one write of the node as it is now. A key the binding no longer remembers writes nothing.
+func (p *ProviderSync) RemoveS3Key(ctx context.Context, leafID, access string) error {
+	_, err := p.store.UpdateNode(ctx, leafID, func(n *model.Node) error {
+		keys := n.Binding(p.provider).S3Keys
+		rest := slices.DeleteFunc(slices.Clone(keys), func(k model.S3Key) bool { return k.Access == access })
+		if len(rest) == len(keys) {
+			return nodestore.ErrSkipUpdate
+		}
+		if len(rest) == 0 {
+			rest = nil
+		}
+		entry := model.NewHistoryEntry(EventS3CredentialRevoked, model.Actor{Via: model.ChannelReconciler}, n.Status)
+		entry.Reason = new(access)
+		n.History = append(slices.Clone(n.History), entry)
+		n.EditBinding(p.provider, func(b *model.Binding) { b.S3Keys = rest })
+		return nil
+	})
+	return err
+}
+
 // boundElsewhere reports whether a provider other than this one carries the leaf out.
 func boundElsewhere(n model.Node, provider string) bool {
 	for other := range n.Bindings {

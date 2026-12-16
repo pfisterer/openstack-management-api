@@ -1,8 +1,10 @@
 package osclient
 
 import (
+	"errors"
 	"fmt"
 
+	"github.com/gophercloud/gophercloud"
 	"github.com/gophercloud/gophercloud/openstack/identity/v3/extensions/ec2credentials"
 	"github.com/gophercloud/gophercloud/pagination"
 )
@@ -55,12 +57,18 @@ func (c *OpenStackClient) CreateEC2Credential(userID, projectID string) (EC2Cred
 	return EC2Credential{Access: cr.Access, Secret: cr.Secret, ProjectID: cr.TenantID, UserID: cr.UserID}, nil
 }
 
-// DeleteEC2Credential deletes the user's EC2 credential with the given access key.
+// DeleteEC2Credential deletes the user's EC2 credential with the given access key. A credential Keystone does not have (any more) is an error that IsNotFound recognises.
 func (c *OpenStackClient) DeleteEC2Credential(userID, access string) error {
 	if err := ec2credentials.Delete(c.Identity, userID, access).ExtractErr(); err != nil {
 		return fmt.Errorf("delete EC2 credential of user %s: %w", userID, err)
 	}
 	return nil
+}
+
+// IsNotFound reports whether err, also wrapped, is Keystone's 404: what was to be deleted is not there (any more). For whoever takes a key back, that is as good as deleted.
+func IsNotFound(err error) bool {
+	var notFound gophercloud.ErrDefault404
+	return errors.As(err, &notFound)
 }
 
 // RevokeEC2Credentials deletes all EC2 credentials of the user in the project and returns how many it deleted. It goes on after a failed delete and returns the first error, so that one failure does not keep the other keys alive; nothing retries it later. Only the project's credentials are touched; those of other projects stay.
@@ -83,7 +91,7 @@ func (c *OpenStackClient) RevokeEC2Credentials(userID, projectID string) (int, e
 	return deleted, first
 }
 
-// revokeAfterRemoval revokes a person's S3 keys of the project after they lost their right to hold them. A failure is logged and not retried: once the role is gone the reconciler no longer sees the person in this project, and Keystone cannot list credentials per project. Without the role the RGW rejects the key; a key left behind only works again if the person is taken into the project again, which is accepted on purpose. The sync of the members does not stop for it, and the log names the user and the project and never a secret.
+// revokeAfterRemoval revokes a person's S3 keys of the project right after they lost their right to hold them, so that they go at once and not only at the next pass. A failure is logged and not retried here: once the role is gone the member sync no longer sees the person in this project, and Keystone cannot list credentials per project. Keys created in the portal are remembered on the project's binding, and the reconciler's sweep (sweepS3Keys) takes those back on a later pass; one created elsewhere and left behind stays, the RGW rejects it without the role, and it only works again if the person is taken into the project again, which is accepted on purpose. The sync of the members does not stop for it, and the log names the user and the project and never a secret.
 func (c *OpenStackClient) revokeAfterRemoval(userID, projectID string) {
 	n, err := c.RevokeEC2Credentials(userID, projectID)
 	if err != nil {

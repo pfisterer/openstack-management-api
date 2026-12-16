@@ -60,6 +60,7 @@ type TreeSync interface {
 	AddImport(ctx context.Context, leaf model.Node) error
 	RefreshImport(ctx context.Context, leaf model.Node, o *tree.Observation) error
 	Promote(ctx context.Context, leafID string, current []common.AuthorizedUser) (bool, error)
+	RemoveS3Key(ctx context.Context, leafID, access string) error
 	// Changes receives when what is wanted changed; a run then starts right away instead of at the next interval.
 	Changes() <-chan struct{}
 }
@@ -162,6 +163,8 @@ type Counters struct {
 	ProjectsPromoted int `json:"projects_promoted"`
 	// ProjectsRetagged counts managed projects whose resource-id tag was missing and had to be restored — see recoverUntaggedProject. Anything above zero means somebody edited tags in OpenStack.
 	ProjectsRetagged int `json:"projects_retagged"`
+	// S3KeysRevoked counts the remembered S3 keys taken back from people who may no longer hold them (sweepS3Keys), or that would be in a dry run.
+	S3KeysRevoked int `json:"s3_keys_revoked"`
 	// PurgesPending counts projects still being emptied after this pass (scheduleFollowUp); not part of the status.
 	PurgesPending int `json:"-"`
 }
@@ -192,7 +195,9 @@ type Status struct {
 type Reconciler struct {
 	nodes    TreeSync
 	osClient *osclient.OpenStackClient
-	cfg      Config
+	// ec2 is osClient's part for S3 keys, used by sweepS3Keys; nil without OpenStack. Tests substitute a fake.
+	ec2 osclient.EC2Credentials
+	cfg Config
 	// rgwTimeout bounds each call to the RGW; zero is rgwCallTimeout.
 	rgwTimeout time.Duration
 	// catalog is read through resources(): root admins add and withdraw
@@ -239,7 +244,7 @@ func New(
 	log *zap.SugaredLogger,
 ) *Reconciler {
 	problems := &problemRecorder{}
-	return &Reconciler{
+	r := &Reconciler{
 		nodes:        nodes,
 		osClient:     osClient,
 		cfg:          withDefaults(cfg),
@@ -249,6 +254,10 @@ func New(
 		trigger:      make(chan struct{}, 1),
 		problems:     problems,
 	}
+	if osClient != nil {
+		r.ec2 = osClient
+	}
+	return r
 }
 
 // withDefaults fills in what Config leaves at its zero value. The group prefix has none: an empty one is refused at startup (ValidateGroupPrefix), and config.go always sets it. An empty tag prefix switches that tag off and stays empty.
@@ -450,7 +459,8 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Counters, error) {
 	// groupTokenToOSID maps a group token (e.g. "group:dept_cs_faculty") to the
 	// corresponding Keystone group ID. Built here and reused in Phase 4 when
 	// assigning groups to projects.
-	groupTokenToOSID := r.syncGroups(ctx, activeLeaves, &res)
+	// groupMembers is the role provider's answer per group token from the same sync, for taking S3 keys back in Phase 4; a group it has no answer for is missing.
+	groupTokenToOSID, groupMembers := r.syncGroups(ctx, activeLeaves, &res)
 
 	// What uses each availability, for all projects in one read; nil when it
 	// could not be read.
@@ -492,6 +502,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Counters, error) {
 			}
 			r.syncMembers(leaf, created.ID)
 			r.syncGroupAssignments(leaf, created.ID, groupTokenToOSID)
+			r.sweepS3Keys(ctx, leaf, groupMembers, &res)
 			// The quota of the object storage, in the same pass: its user usually does not exist yet, then the next pass sets it.
 			objects := r.syncRGW(ctx, rgwState, leaf, created.ID)
 			r.recordSyncErrors(ctx, leaf, objects.Attempted, objects.Errs)
@@ -512,10 +523,20 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Counters, error) {
 			}
 			r.syncMembers(leaf, osProject.ID)
 			r.syncGroupAssignments(leaf, osProject.ID, groupTokenToOSID)
+			r.sweepS3Keys(ctx, leaf, groupMembers, &res)
 			grantErrs := r.syncGrants(leaf, osProject.ID)
 			// The quota went through, so its resources are cleared along with the availabilities.
 			r.recordSyncErrors(ctx, leaf, slices.Concat(resourceIDs(slices.Concat(quotaDefs(r.resources()), grantDefs(r.resources()))), objects.Attempted), mergeSyncErrors(grantErrs, objects.Errs))
 			res.ProjectsSynced++
+		}
+	}
+
+	// ── Phase 4.5: S3 keys of released and archived projects ─────────────────
+	//
+	// Before Phase 5, which may delete such a project and its leaf with it: nobody holds keys of a project that was given up, so every key its binding remembers is taken back.
+	for _, leaf := range allKnownLeaves {
+		if model.IsRetiredStatus(leaf.Status) && len(leaf.Binding(osclient.Provider).S3Keys) > 0 {
+			r.sweepS3Keys(ctx, leaf, nil, &res)
 		}
 	}
 

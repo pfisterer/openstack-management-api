@@ -23,6 +23,7 @@ type ec2Stub struct {
 	unassigned  []string                       // "role/user"
 	created     []map[string]string
 	failDelete  bool
+	goneDelete  bool // the credential is gone already: DELETE answers 404
 	server      *httptest.Server
 }
 
@@ -62,6 +63,10 @@ func newEC2Stub(t *testing.T) *ec2Stub {
 		case len(parts) == 4 && r.Method == http.MethodDelete:
 			if s.failDelete {
 				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if s.goneDelete {
+				w.WriteHeader(http.StatusNotFound)
 				return
 			}
 			s.deleted = append(s.deleted, user+"/"+parts[3])
@@ -214,5 +219,22 @@ func TestSyncProjectMembers_RevokeFailureDoesNotStopTheSync(t *testing.T) {
 	}
 	if len(stub.unassigned) != 2 {
 		t.Errorf("unassigned = %v, want both users removed despite the failing revoke", stub.unassigned)
+	}
+}
+
+// A key Keystone no longer has counts as gone for whoever takes it back; any other failure does not.
+func TestDeleteEC2Credential_404IsNotFound(t *testing.T) {
+	stub := newEC2Stub(t)
+	stub.goneDelete = true
+	err := stub.client().DeleteEC2Credential("u1", "a1")
+	if err == nil || !IsNotFound(err) {
+		t.Fatalf("err = %v, want one IsNotFound recognises", err)
+	}
+	stub.goneDelete, stub.failDelete = false, true
+	if err := stub.client().DeleteEC2Credential("u1", "a1"); err == nil || IsNotFound(err) {
+		t.Fatalf("err = %v, want a failure that is not a 404", err)
+	}
+	if IsNotFound(nil) {
+		t.Error("nil is not a 404")
 	}
 }

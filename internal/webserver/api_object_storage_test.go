@@ -2,6 +2,7 @@ package webserver_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -79,7 +80,7 @@ func (f *fakeS3Keys) has(access string) bool {
 // objectGB is an object storage resource of the catalogue.
 var objectGB = osclient.ManagedResource{ID: "object-gb", Name: "Object storage", Unit: "GB", RGWQuota: true}
 
-// objectStorageNodes is the mock tree with Keystone projects for p_001 (approved, owner faculty, reader student, now also a direct member) and p_003 (change pending, owner faculty), and 50 GB of object storage for p_001. p_002 is pending and has none.
+// objectStorageNodes is the mock tree with Keystone projects for p_001 (approved, owner faculty, reader student, now also a direct member) and p_003 (change pending, owner faculty, the student a member through the group of their course), and 50 GB of object storage for p_001. p_002 is pending and has none.
 func objectStorageNodes() []model.Node {
 	nodes := mockNodes()
 	for i := range nodes {
@@ -90,6 +91,7 @@ func objectStorageNodes() []model.Node {
 			nodes[i].Limit["object-gb"] = 50
 		case "p_003":
 			nodes[i].Bindings = map[string]model.Binding{osclient.Provider: {ExternalID: "ks-p003"}}
+			nodes[i].AuthorizedUsers = append(nodes[i].AuthorizedUsers, common.AuthorizedUser{Token: dev.CourseStudierendeGroup, Role: "member"})
 		}
 	}
 	return nodes
@@ -97,6 +99,7 @@ func objectStorageNodes() []model.Node {
 
 // objectStorageEnv is the routers over one tree of objectStorageNodes with object storage configured: keys, the given RGW admin (nil: none) and a catalogue with object-gb when withResource. h has the root admin signed in (others are reached by X-Act-As); as(user) has user signed in, which creating a key needs, since it is refused under X-Act-As.
 type objectStorageEnv struct {
+	tr testTree
 	h  http.Handler
 	as func(user string) http.Handler
 }
@@ -111,7 +114,8 @@ func newObjectStorageEnv(t *testing.T, keys *fakeS3Keys, admin rgw.Admin, withRe
 		}
 	}
 	return objectStorageEnv{
-		h: tr.router(configure),
+		tr: tr,
+		h:  tr.router(configure),
 		as: func(user string) http.Handler {
 			return tr.router(configure, func(c *webserver.SetupConfig) { c.AuthMiddleware = dev.DummyAuthMiddleware(user) })
 		},
@@ -211,6 +215,85 @@ func TestS3Credentials_Delete(t *testing.T) {
 	mustDecode(t, do(t, h, http.MethodGet, "/v1/nodes/p_001", "", nil), &n)
 	if last := n.History[len(n.History)-1]; last.Event != "s3_credential_deleted" || last.Reason == nil || *last.Reason != "AK3" || last.Actor != userFaculty {
 		t.Errorf("history %+v", last)
+	}
+}
+
+// storedS3Keys are the keys the project id remembers on its OpenStack binding, read from the store as persisted.
+func storedS3Keys(t *testing.T, env objectStorageEnv, id string) []model.S3Key {
+	t.Helper()
+	n, err := env.tr.store.GetNode(context.Background(), id)
+	if err != nil || n == nil {
+		t.Fatalf("read %s: %v", id, err)
+	}
+	return n.Binding(osclient.Provider).S3Keys
+}
+
+// A member through a group with role member creates a key (the student is in group:wwi23seb#studierende, a member of p_003); the project's binding remembers it without its secret, and deleting the key forgets it.
+func TestS3Credentials_GroupMember(t *testing.T) {
+	keys := &fakeS3Keys{}
+	env := newObjectStorageEnv(t, keys, nil, false)
+	rr := do(t, env.as(userStudent), http.MethodPost, "/v1/nodes/p_003/s3-credentials", "", nil)
+	assertStatus(t, rr, http.StatusCreated)
+	var created webserver.S3CredentialCreated
+	mustDecode(t, rr, &created)
+	want := model.S3Key{Access: created.Access, UserID: "ks-" + userStudent, Email: userStudent, CreatedAt: created.CreatedAt}
+	if got := storedS3Keys(t, env, "p_003"); len(got) != 1 || got[0] != want {
+		t.Errorf("remembered %+v, want %+v", got, want)
+	}
+	n, err := env.tr.store.GetNode(context.Background(), "p_003")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := json.Marshal(n); strings.Contains(string(raw), created.Secret) {
+		t.Error("the secret is stored with the project")
+	}
+
+	rr = do(t, env.h, http.MethodGet, "/v1/nodes/p_003/s3-credentials", userStudent, nil)
+	assertStatus(t, rr, http.StatusOK)
+	var list []webserver.S3Credential
+	mustDecode(t, rr, &list)
+	if len(list) != 1 || list[0].Access != created.Access || list[0].CreatedAt == nil || *list[0].CreatedAt != created.CreatedAt {
+		t.Errorf("list %+v", list)
+	}
+	// Still no key in p_001, where the student is a reader only.
+	assertStatus(t, do(t, env.as(userStudent), http.MethodPost, "/v1/nodes/p_001/s3-credentials", "", nil), http.StatusForbidden)
+
+	assertStatus(t, do(t, env.h, http.MethodDelete, "/v1/nodes/p_003/s3-credentials/"+created.Access, userStudent, nil), http.StatusNoContent)
+	if got := storedS3Keys(t, env, "p_003"); len(got) != 0 {
+		t.Errorf("still remembered after deleting: %+v", got)
+	}
+}
+
+// The keys the portal remembers are in no node the API answers with, for nobody: not for the owner, a member, a manager of the budget or the root admin, not in a listing and not in the answer to a change.
+func TestS3Keys_NotInNodeViews(t *testing.T) {
+	keys := &fakeS3Keys{}
+	env := newObjectStorageEnv(t, keys, nil, false)
+	assertStatus(t, do(t, env.as(userFaculty), http.MethodPost, "/v1/nodes/p_001/s3-credentials", "", nil), http.StatusCreated)
+	assertStatus(t, do(t, env.as(userMember), http.MethodPost, "/v1/nodes/p_001/s3-credentials", "", nil), http.StatusCreated)
+	if len(storedS3Keys(t, env, "p_001")) != 2 {
+		t.Fatal("setup: the keys are not remembered")
+	}
+	check := func(what string, rr *httptest.ResponseRecorder) {
+		t.Helper()
+		if rr.Code >= 300 {
+			t.Errorf("%s: %d %s", what, rr.Code, rr.Body.String())
+			return
+		}
+		if body := rr.Body.String(); strings.Contains(body, "s3_keys") || strings.Contains(body, "ks-"+userMember) {
+			t.Errorf("%s carries the remembered keys: %s", what, body)
+		}
+	}
+	for who, user := range map[string]string{"root admin": "", "owner": userFaculty, "member": userMember, "reader": userStudent, "manager": userCSAdmin} {
+		check(who+": GET node", do(t, env.h, http.MethodGet, "/v1/nodes/p_001", user, nil))
+		check(who+": mine", do(t, env.h, http.MethodGet, "/v1/nodes/mine", user, nil))
+		check(who+": search", do(t, env.h, http.MethodGet, "/v1/nodes/search?q=Faculty", user, nil))
+	}
+	check("root admin: children", do(t, env.h, http.MethodGet, "/v1/nodes/b_cs_faculty/children", "", nil))
+	check("root admin: to manage", do(t, env.h, http.MethodGet, "/v1/nodes/to-manage", "", nil))
+	check("owner: rename", do(t, env.h, http.MethodPut, "/v1/nodes/p_001", userFaculty, map[string]any{"name": "Renamed sandbox"}))
+	check("root admin: transfer", do(t, env.h, http.MethodPost, "/v1/nodes/p_001/transfer-owner", "", map[string]any{"new_owner": "user:" + userMember}))
+	if len(storedS3Keys(t, env, "p_001")) != 2 {
+		t.Error("the remembered keys were lost by hiding them")
 	}
 }
 

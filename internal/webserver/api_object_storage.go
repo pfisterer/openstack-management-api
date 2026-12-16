@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -14,6 +15,7 @@ import (
 	"github.com/pfisterer/cloud-self-service-golib/ginweb"
 	"github.com/pfisterer/cloud-self-service-golib/msg"
 	"github.com/pfisterer/openstack-management-api/internal/common"
+	"github.com/pfisterer/openstack-management-api/internal/core/model"
 	"github.com/pfisterer/openstack-management-api/internal/core/tree"
 	"github.com/pfisterer/openstack-management-api/internal/identity"
 	osclient "github.com/pfisterer/openstack-management-api/internal/provider/openstack/client"
@@ -127,7 +129,7 @@ func (cfg APIConfig) s3Scope(c *gin.Context) (s3Scope, bool) {
 	if !ok {
 		return s3Scope{}, false
 	}
-	project, err := cfg.Service.ObjectStorageScope(c.Param("id"), osclient.Provider, auth.UserEmail)
+	project, err := cfg.Service.ObjectStorageScope(c.Param("id"), osclient.Provider, auth.UserEmail, auth.EffectiveTokens)
 	if err != nil {
 		cfg.respondError(c, err)
 		return s3Scope{}, false
@@ -143,7 +145,7 @@ func (cfg APIConfig) s3Scope(c *gin.Context) (s3Scope, bool) {
 // listS3Credentials lists the caller's S3 keys of a project.
 //
 //	@Summary		List my S3 keys of a project
-//	@Description	The caller's own S3 keys (Keystone EC2 credentials) for the project's object storage: the access key and when it was created in the portal, never the secret. For the project's owner and its direct members with role member, of an active project that has its OpenStack project; a reader, a member through a group or a manager of the paying budget is refused. 409 when the project is not active or not set up in OpenStack yet, 503 when object storage or OpenStack is not available here.
+//	@Description	The caller's own S3 keys (Keystone EC2 credentials) for the project's object storage: the access key and when it was created in the portal, never the secret. For the project's owner and its members with role member, directly or through a group the caller is in, of an active project that has its OpenStack project; a reader (also through a group) or a manager of the paying budget is refused. 409 when the project is not active or not set up in OpenStack yet, 503 when object storage or OpenStack is not available here.
 //	@Tags			object-storage
 //	@Produce		json
 //	@Security		Bearer
@@ -194,7 +196,7 @@ func listS3Credentials(cfg APIConfig) gin.HandlerFunc {
 // createS3Credential creates an S3 key for the caller in a project.
 //
 //	@Summary		Create an S3 key
-//	@Description	Creates an S3 key (Keystone EC2 credential) of the caller for the project's object storage and returns it with its secret. The secret is shown only here, once; it is neither stored nor logged by this service. The project's history records who created which access key. Who may: see listS3Credentials. Refused (403, code act_as_forbidden) on behalf of another person (X-Act-As); the person's own writing API token may create keys, a read-only token may not.
+//	@Description	Creates an S3 key (Keystone EC2 credential) of the caller for the project's object storage and returns it with its secret. The secret is shown only here, once; it is neither stored nor logged by this service. The project's history records who created which access key, and the project remembers the key without its secret (access key, Keystone user, email, time), for no answer of the API: no node view shows it. Who may: see listS3Credentials. Refused (403, code act_as_forbidden) on behalf of another person (X-Act-As); the person's own writing API token may create keys, a read-only token may not.
 //	@Tags			object-storage
 //	@Produce		json
 //	@Security		Bearer
@@ -232,9 +234,10 @@ func createS3Credential(cfg APIConfig) gin.HandlerFunc {
 			return
 		}
 		createdAt := time.Now().UTC().Format(time.RFC3339)
-		// The key exists now; a history that could not be written is logged rather than answered, or the secret would be lost with a key nobody knows of.
-		if err := cfg.Service.RecordS3Credential(s.project.ID, tree.EventS3CredentialCreated, cr.Access, uiActor(s.auth)); err != nil {
-			cfg.Log.Warnw("Could not record the S3 key in the history", "node_id", s.project.ID, "access", cr.Access, "error", err)
+		// The key exists now; a history that could not be written is logged rather than answered, or the secret would be lost with a key nobody knows of. The project remembers the key without its secret, so it can be taken back from someone who may no longer hold it.
+		key := model.S3Key{Access: cr.Access, UserID: s.userID, Email: strings.ToLower(s.auth.UserEmail), CreatedAt: createdAt}
+		if err := cfg.Service.RecordS3Credential(s.project.ID, osclient.Provider, tree.EventS3CredentialCreated, key, uiActor(s.auth)); err != nil {
+			cfg.Log.Warnw("Could not record the S3 key in the project", "node_id", s.project.ID, "access", cr.Access, "error", err)
 		}
 		c.JSON(http.StatusCreated, S3CredentialCreated{Access: cr.Access, Secret: cr.Secret, CreatedAt: createdAt})
 	}
@@ -243,7 +246,7 @@ func createS3Credential(cfg APIConfig) gin.HandlerFunc {
 // deleteS3Credential deletes one of the caller's S3 keys of a project.
 //
 //	@Summary		Delete an S3 key
-//	@Description	Deletes one of the caller's own S3 keys of the project. A key of somebody else or of another project is not found (404) and nothing is deleted. The project's history records who deleted which access key. Who may: see listS3Credentials. Not with a read-only token.
+//	@Description	Deletes one of the caller's own S3 keys of the project. A key of somebody else or of another project is not found (404) and nothing is deleted. The project's history records who deleted which access key, and the project forgets the key. Who may: see listS3Credentials. Not with a read-only token.
 //	@Tags			object-storage
 //	@Security		Bearer
 //	@Param			id		path	string	true	"Project ID"
@@ -277,8 +280,8 @@ func deleteS3Credential(cfg APIConfig) gin.HandlerFunc {
 			cfg.respond(c, catalogErrors.Classify(err))
 			return
 		}
-		if err := cfg.Service.RecordS3Credential(s.project.ID, tree.EventS3CredentialDeleted, access, uiActor(s.auth)); err != nil {
-			cfg.Log.Warnw("Could not record the deleted S3 key in the history", "node_id", s.project.ID, "access", access, "error", err)
+		if err := cfg.Service.RecordS3Credential(s.project.ID, osclient.Provider, tree.EventS3CredentialDeleted, model.S3Key{Access: access}, uiActor(s.auth)); err != nil {
+			cfg.Log.Warnw("Could not record the deleted S3 key in the project", "node_id", s.project.ID, "access", access, "error", err)
 		}
 		c.Status(http.StatusNoContent)
 	}

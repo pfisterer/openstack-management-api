@@ -39,6 +39,8 @@ type Binding struct {
 	ExternalGroupAssignments []common.ExternalGroupAssignment `json:"external_group_assignments,omitempty"`
 	// SyncErrors are the resources the provider could not carry out on its last attempt, by resource id: an availability it could not grant or revoke, a quota it could not set. Cleared once it succeeds. Without them a project read "granted" in the portal while it was not in the cloud.
 	SyncErrors map[string]SyncError `json:"sync_errors,omitempty"`
+	// S3Keys are the S3 keys the portal handed out in the project at this provider, without their secrets: who holds which access key, so that keys can be taken back from people who may no longer hold them. Persisted with the node, but taken off every node the API answers with (HideS3Keys), for everyone: nobody needs the list of other people's keys.
+	S3Keys []S3Key `json:"s3_keys,omitempty" swaggerignore:"true"`
 }
 
 // SyncError is why the provider could not carry out one resource of a project.

@@ -87,8 +87,49 @@ func handle[Req, Out any](cfg APIConfig, status int, read bodyReader[Req], call 
 			c.Status(status)
 			return
 		}
-		c.JSON(status, out)
+		c.JSON(status, withoutS3Keys(out))
 	}
+}
+
+// withoutS3Keys is out with the S3 keys the portal remembers (model.Binding.S3Keys) taken off every node it carries, for whoever asks (model.Node.HideS3Keys): a node, a page of them, the personal LLM project. Every answer of handle, listPage and the LLM project goes through it, so no endpoint can forget it; anything else passes unchanged.
+func withoutS3Keys(out any) any {
+	switch v := out.(type) {
+	case model.Node:
+		v.HideS3Keys()
+		return v
+	case *model.Node:
+		if v == nil {
+			return v
+		}
+		n := *v
+		n.HideS3Keys()
+		return &n
+	case tree.NodePage:
+		v.Items = hideS3KeysAll(v.Items)
+		return v
+	case []model.Node:
+		return hideS3KeysAll(v)
+	case tree.LLMProjectAnswer:
+		v.Project, _ = withoutS3Keys(v.Project).(*model.Node)
+		return v
+	case tree.LLMProjectState:
+		v.Project, _ = withoutS3Keys(v.Project).(*model.Node)
+		return v
+	}
+	return out
+}
+
+// hideS3KeysAll is nodes without their remembered S3 keys, in a copy.
+func hideS3KeysAll(nodes []model.Node) []model.Node {
+	if nodes == nil {
+		return nil
+	}
+	out := make([]model.Node, len(nodes))
+	for i, n := range nodes {
+		n.HideS3Keys()
+		out[i] = n
+	}
+	return out
 }
 
 // respond is handle for a handler without a body: the caller, the call, what it returns.
@@ -117,6 +158,6 @@ func listPage(cfg APIConfig, call func(c *gin.Context, auth identity.AuthContext
 			cfg.respondError(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, page)
+		c.JSON(http.StatusOK, withoutS3Keys(page))
 	}
 }

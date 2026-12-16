@@ -369,3 +369,29 @@ func TestMCP_SetProjectAdmins(t *testing.T) {
 		t.Errorf("after clearing: shared %v, admins %v", after.Shared, after.Admins)
 	}
 }
+
+// The S3 keys a project remembers are in no tool's answer, not even the root admin's.
+func TestMCP_NoS3Keys(t *testing.T) {
+	srv, svc := mcpTestServerWithService(t)
+	key := model.S3Key{Access: "AKMCP", UserID: "ks-hidden-user", Email: "hidden@x", CreatedAt: "2026-12-16T10:00:00Z"}
+	if err := svc.RecordS3Credential("p_001", "openstack", tree.EventS3CredentialCreated, key, model.UIActor("hidden@x")); err != nil {
+		t.Fatal(err)
+	}
+	session := mcptest.Dial(t, srv.URL+"/mcp", readOnlySecret)
+	for name, args := range map[string]map[string]any{
+		"get_project":          {"id": "p_001"},
+		"list_my_projects":     {},
+		"search_projects":      {"query": "Faculty"},
+		"list_budget_contents": {"id": "b_cs_faculty"},
+	} {
+		res := mcptest.Call(t, session, name, args)
+		if res.IsError {
+			t.Fatalf("%s: %s", name, mcptest.Text(res))
+		}
+		for _, raw := range [][]byte{mustJSON(t, res.StructuredContent), []byte(mcptest.Text(res))} {
+			if s := string(raw); strings.Contains(s, "s3_keys") || strings.Contains(s, "ks-hidden-user") || strings.Contains(s, "hidden@x") {
+				t.Errorf("%s carries the remembered key: %s", name, s)
+			}
+		}
+	}
+}

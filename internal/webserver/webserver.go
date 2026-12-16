@@ -148,8 +148,8 @@ type APIService interface {
 
 	// Object storage (api_object_storage.go)
 	ObjectStorageView(id, provider string, userTokens common.TokenList) (tree.ObjectStorageProject, error)
-	ObjectStorageScope(id, provider, userEmail string) (tree.ObjectStorageProject, error)
-	RecordS3Credential(id, event, access string, actor model.Actor) error
+	ObjectStorageScope(id, provider, userEmail string, userTokens common.TokenList) (tree.ObjectStorageProject, error)
+	RecordS3Credential(id, provider, event string, key model.S3Key, actor model.Actor) error
 }
 
 // APIConfig configures API route registration.

@@ -75,7 +75,7 @@ func ensureLLMProject(cfg APIConfig, svc LLMProjectAPI) gin.HandlerFunc {
 		if out.Status == tree.LLMProjectCreated {
 			status = http.StatusCreated
 		}
-		c.JSON(status, out)
+		c.JSON(status, withoutS3Keys(out))
 	}
 }
 
@@ -106,7 +106,7 @@ func getLLMProjectState(cfg APIConfig, svc LLMProjectAPI) gin.HandlerFunc {
 			cfg.respondError(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, out)
+		c.JSON(http.StatusOK, withoutS3Keys(out))
 	}
 }
 

@@ -38,6 +38,7 @@ import (
 	"github.com/pfisterer/openstack-management-api/internal/core/tree"
 	"github.com/pfisterer/openstack-management-api/internal/metrics"
 	osclient "github.com/pfisterer/openstack-management-api/internal/provider/openstack/client"
+	"github.com/pfisterer/openstack-management-api/internal/provider/openstack/rgw"
 	"go.uber.org/zap"
 )
 
@@ -134,6 +135,8 @@ type Config struct {
 	// ContactTagPrefix is the prefix for tags that record owner contact addresses.
 	// Default: "contact:".
 	ContactTagPrefix string
+	// RGW is the admin client of the object storage (Ceph RGW). nil switches the quota and the measurement of rgw_quota resources off.
+	RGW rgw.Admin
 }
 
 // Counters is what one run did; GetStatus reports the last successful run's.
@@ -484,15 +487,20 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Counters, error) {
 			}
 			r.syncMembers(leaf, created.ID)
 			r.syncGroupAssignments(leaf, created.ID, groupTokenToOSID)
+			// The quota of the object storage, in the same pass: its user usually does not exist yet, then the next pass sets it.
+			objects := r.syncRGW(ctx, leaf.EffectiveLimit(), created.ID)
+			r.recordSyncErrors(ctx, leaf, objects.Attempted, objects.Errs)
 		} else {
 			m, err := r.syncQuota(leaf, osProject, description)
+			objects := r.syncRGW(ctx, leaf.EffectiveLimit(), osProject.ID)
 			if err != nil {
 				r.log.Warnw("Failed to sync quota for leaf", "node_id", leaf.ID, "os_project_id", osProject.ID, "error", err)
-				r.recordSyncErrors(ctx, leaf, resourceIDs(quotaDefs(r.resources())), quotaSyncErrors(r.resources(), err))
+				r.recordSyncErrors(ctx, leaf, slices.Concat(resourceIDs(quotaDefs(r.resources())), objects.Attempted), mergeSyncErrors(quotaSyncErrors(r.resources(), err), objects.Errs))
 				continue
 			}
 			if m != nil {
 				m.GrantUse = projectGrantUse(r.resources(), grantUse, osProject.ID)
+				objects.addTo(m)
 			}
 			if tree.Observe(&leaf, osclient.Provider, osProject.ID, m) && !r.cfg.DryRun {
 				r.persistOSSyncState(ctx, leaf.ID, osProject.ID, m)
@@ -501,7 +509,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Counters, error) {
 			r.syncGroupAssignments(leaf, osProject.ID, groupTokenToOSID)
 			grantErrs := r.syncGrants(leaf, osProject.ID)
 			// The quota went through, so its resources are cleared along with the availabilities.
-			r.recordSyncErrors(ctx, leaf, resourceIDs(slices.Concat(quotaDefs(r.resources()), grantDefs(r.resources()))), grantErrs)
+			r.recordSyncErrors(ctx, leaf, slices.Concat(resourceIDs(slices.Concat(quotaDefs(r.resources()), grantDefs(r.resources()))), objects.Attempted), mergeSyncErrors(grantErrs, objects.Errs))
 			res.ProjectsSynced++
 		}
 	}

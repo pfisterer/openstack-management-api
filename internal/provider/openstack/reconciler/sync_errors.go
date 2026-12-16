@@ -144,6 +144,12 @@ func quotaSyncErrors(defs []osclient.ManagedResource, err error) map[string]mode
 		fields = osclient.QuotaServiceFields[qe.Service]
 	}
 	out := map[string]model.SyncError{}
+	if qe != nil && qe.Service == osclient.QuotaServiceRGW {
+		for _, def := range osclient.RGWQuotaResources(defs) {
+			out[def.ID] = e
+		}
+		return out
+	}
 	for _, def := range quotaDefs(defs) {
 		if fields == nil || slices.Contains(fields, def.OSQuotaField) {
 			out[def.ID] = e

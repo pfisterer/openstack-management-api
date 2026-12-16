@@ -12,11 +12,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/pfisterer/cloud-self-service-golib/notify"
 	"github.com/pfisterer/openstack-management-api/internal/core/model"
 	"github.com/pfisterer/openstack-management-api/internal/core/nodestore"
 	"github.com/pfisterer/openstack-management-api/internal/core/roles"
 	"github.com/pfisterer/openstack-management-api/internal/identity"
-	"github.com/pfisterer/cloud-self-service-golib/notify"
 	"github.com/pfisterer/openstack-management-api/internal/webhook"
 	"gorm.io/gorm"
 
@@ -40,6 +40,7 @@ import (
 	"github.com/pfisterer/openstack-management-api/internal/provider/openstack/catalog"
 	osclient "github.com/pfisterer/openstack-management-api/internal/provider/openstack/client"
 	"github.com/pfisterer/openstack-management-api/internal/provider/openstack/reconciler"
+	"github.com/pfisterer/openstack-management-api/internal/provider/openstack/rgw"
 	"github.com/pfisterer/openstack-management-api/internal/roleprovider"
 	"github.com/pfisterer/openstack-management-api/internal/webserver"
 	"go.uber.org/zap"
@@ -421,6 +422,10 @@ func RunApplication() {
 				TerminationTagPrefix:     config.Reconciler.TerminationTagPrefix,
 				ManagedProjectTag:        config.Reconciler.ManagedProjectTag,
 				StatusTagPrefix:          config.Reconciler.StatusTagPrefix,
+			}
+			// The admin client of the object storage; nil (not a typed nil) when it is not configured, which switches quota and measurement off.
+			if config.RGW.AdminEnabled() {
+				reconcilerCfg.RGW = rgw.New(config.RGW.AdminEndpoint, config.RGW.AccessKey, config.RGW.SecretKey, config.RGW.Region, nil)
 			}
 			rec := reconciler.New(treeSvc.ProviderSync(osclient.Provider), osClient, reconcilerCfg, config.ProjectDefinitions, roleProvider, logger)
 			rec.UseCatalog(resourceCatalog)

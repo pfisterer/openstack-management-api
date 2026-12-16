@@ -116,6 +116,8 @@ func (c *OpenStackClient) UpdateProjectQuotas(projectID string, quotas QuotaSet)
 const (
 	QuotaServiceCompute      = "compute"
 	QuotaServiceBlockStorage = "block storage"
+	// QuotaServiceRGW is the object storage: its quota is a user quota of the Ceph RGW, set by the portal and not through OpenStack, and it has no QuotaFields.
+	QuotaServiceRGW = "object storage"
 )
 
 // QuotaServiceFields names the quota fields (ManagedResource.OSQuotaField) each service sets, so a failure in one can be pinned on the resources it concerns.

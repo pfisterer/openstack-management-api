@@ -9,35 +9,6 @@ import (
 	osclient "github.com/pfisterer/openstack-management-api/internal/provider/openstack/client"
 )
 
-// quotaField pairs a getter and setter for a named field on osclient.QuotaSet.
-// This lets the mapper drive field access from ManagedProject.OSQuotaField strings
-// without reflection.
-type quotaField struct {
-	get func(osclient.QuotaSet) int
-	set func(*osclient.QuotaSet, int)
-}
-
-// quotaFields maps every OSQuotaField / OSLinkedField value that ManagedResources may
-// reference to the corresponding QuotaSet accessor. Add a new entry here whenever a new
-// OS-level quota field needs to be exposed.
-var quotaFields = map[string]quotaField{
-	// Compute
-	"cores":     {func(q osclient.QuotaSet) int { return q.Cores }, func(q *osclient.QuotaSet, v int) { q.Cores = v }},
-	"ram":       {func(q osclient.QuotaSet) int { return q.RAM }, func(q *osclient.QuotaSet, v int) { q.RAM = v }},
-	"instances": {func(q osclient.QuotaSet) int { return q.Instances }, func(q *osclient.QuotaSet, v int) { q.Instances = v }},
-	// Block storage
-	"gigabytes": {func(q osclient.QuotaSet) int { return q.Gigabytes }, func(q *osclient.QuotaSet, v int) { q.Gigabytes = v }},
-	"volumes":   {func(q osclient.QuotaSet) int { return q.Volumes }, func(q *osclient.QuotaSet, v int) { q.Volumes = v }},
-	"snapshots": {func(q osclient.QuotaSet) int { return q.Snapshots }, func(q *osclient.QuotaSet, v int) { q.Snapshots = v }},
-	// Network
-	"networks":        {func(q osclient.QuotaSet) int { return q.Networks }, func(q *osclient.QuotaSet, v int) { q.Networks = v }},
-	"subnets":         {func(q osclient.QuotaSet) int { return q.Subnets }, func(q *osclient.QuotaSet, v int) { q.Subnets = v }},
-	"ports":           {func(q osclient.QuotaSet) int { return q.Ports }, func(q *osclient.QuotaSet, v int) { q.Ports = v }},
-	"routers":         {func(q osclient.QuotaSet) int { return q.Routers }, func(q *osclient.QuotaSet, v int) { q.Routers = v }},
-	"floating_ips":    {func(q osclient.QuotaSet) int { return q.FloatingIPs }, func(q *osclient.QuotaSet, v int) { q.FloatingIPs = v }},
-	"security_groups": {func(q osclient.QuotaSet) int { return q.SecurityGroups }, func(q *osclient.QuotaSet, v int) { q.SecurityGroups = v }},
-}
-
 // multiplierOf returns the effective OS unit multiplier for a resource.
 // A stored OSMultiplier of 0 is treated as 1 (identity).
 func multiplierOf(r osclient.ManagedResource) int {
@@ -48,11 +19,11 @@ func multiplierOf(r osclient.ManagedResource) int {
 }
 
 // quotaFieldOf is the QuotaSet accessor of a resource's OSQuotaField; false for a resource without one, or with one the mapper does not know.
-func quotaFieldOf(r osclient.ManagedResource) (quotaField, bool) {
+func quotaFieldOf(r osclient.ManagedResource) (osclient.QuotaField, bool) {
 	if r.OSQuotaField == "" {
-		return quotaField{}, false
+		return osclient.QuotaField{}, false
 	}
-	fa, ok := quotaFields[r.OSQuotaField]
+	fa, ok := osclient.QuotaFields[r.OSQuotaField]
 	return fa, ok
 }
 
@@ -64,7 +35,7 @@ func applyStaticDefaults(qs *osclient.QuotaSet, resources []osclient.ManagedReso
 			continue
 		}
 		if v := toOSQuota(res.Default, multiplierOf(res)); v != 0 {
-			fa.set(qs, v)
+			fa.Set(qs, v)
 		}
 	}
 }
@@ -102,11 +73,11 @@ func ProjectQuotaToQuotaSet(resources []osclient.ManagedResource, rq common.Proj
 			continue
 		}
 		converted := toOSQuota(rq[res.ID], multiplierOf(res))
-		fa.set(&qs, converted)
+		fa.Set(&qs, converted)
 
 		if res.OSLinkedField != "" {
-			if lfa, ok := quotaFields[res.OSLinkedField]; ok {
-				lfa.set(&qs, converted)
+			if lfa, ok := osclient.QuotaFields[res.OSLinkedField]; ok {
+				lfa.Set(&qs, converted)
 			}
 		}
 	}
@@ -122,7 +93,7 @@ func QuotaSetToProjectQuota(resources []osclient.ManagedResource, qs osclient.Qu
 	rq := make(common.ProjectQuota, len(resources))
 	for _, res := range resources {
 		if fa, ok := quotaFieldOf(res); ok {
-			rq[res.ID] = fa.get(qs) / multiplierOf(res)
+			rq[res.ID] = fa.Get(qs) / multiplierOf(res)
 		}
 	}
 	return rq
@@ -149,7 +120,7 @@ func ProjectInUse(resources []osclient.ManagedResource, detail *osclient.Project
 		if !ok || !res.OSOvercommitCheck {
 			continue
 		}
-		inUse[res.ID] = fa.get(detail.InUse) / multiplierOf(res)
+		inUse[res.ID] = fa.Get(detail.InUse) / multiplierOf(res)
 	}
 	return inUse
 }

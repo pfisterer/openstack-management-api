@@ -54,6 +54,8 @@ const (
 	AccountsCores   = "cores"
 	AccountsRAM     = "ram"
 	AccountsStorage = "storage"
+	// AccountsObjectStorage is S3 object storage (Ceph RGW), counted apart from block storage: the usage books do not read it as storage, an archived project still holds it.
+	AccountsObjectStorage = "object_storage"
 )
 
 // Resource is a resource type as the tree knows it: how it is entered,

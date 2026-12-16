@@ -263,12 +263,11 @@ func (s *Service) rateIDs() []string {
 	return out
 }
 
-// storageIDs are the count resources that account as storage — what an
-// archived leaf still holds (see Accounting.ChargeArchived).
+// storageIDs are the count resources that account as storage, block or object — what an archived leaf still holds (see Accounting.ChargeArchived).
 func (s *Service) storageIDs() []string {
 	var out []string
 	for _, r := range s.resources() {
-		if r.IsCount() && r.Accounts == common.AccountsStorage {
+		if r.IsCount() && (r.Accounts == common.AccountsStorage || r.Accounts == common.AccountsObjectStorage) {
 			out = append(out, r.ID)
 		}
 	}

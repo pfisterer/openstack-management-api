@@ -155,3 +155,57 @@ func TestCore_Accounts(t *testing.T) {
 		}
 	}
 }
+
+func rgwRes(id string) ManagedResource {
+	return ManagedResource{ID: id, Name: id, Unit: "GB", RGWQuota: true}
+}
+
+func TestValidateManagedResources_RGWQuota(t *testing.T) {
+	if err := ValidateManagedResources([]ManagedResource{countRes("cores"), rgwRes("object-gb")}); err != nil {
+		t.Fatalf("valid rgw_quota resource rejected: %v", err)
+	}
+
+	cases := map[string]ManagedResource{
+		"together with os_quota_field": {ID: "o", Name: "o", Unit: "GB", RGWQuota: true, OSQuotaField: "gigabytes"},
+		"on a bool":                    {ID: "o", Name: "o", Kind: common.KindBool, RGWQuota: true, Grant: &Grant{Type: GrantNetwork, Target: "n"}},
+		"on a rate":                    {ID: "o", Name: "o", Unit: "GB", Kind: common.KindRate, RGWQuota: true},
+		"in another unit":              {ID: "o", Name: "o", Unit: "MB", RGWQuota: true},
+		"without a unit":               {ID: "o", Name: "o", RGWQuota: true},
+	}
+	for name, d := range cases {
+		if err := ValidateManagedResources([]ManagedResource{countRes("cores"), d}); err == nil {
+			t.Errorf("accepted rgw_quota %s", name)
+		}
+	}
+}
+
+func TestValidateManagedResources_RejectsUnknownQuotaFields(t *testing.T) {
+	for _, d := range []ManagedResource{
+		{ID: "x", Name: "x", OSQuotaField: "gigabyte"},
+		{ID: "x", Name: "x", OSQuotaField: "cores", OSLinkedField: "instance"},
+	} {
+		if err := ValidateManagedResources([]ManagedResource{d}); err == nil {
+			t.Errorf("accepted %+v", d)
+		}
+	}
+	for name := range QuotaFields {
+		if err := ValidateManagedResources([]ManagedResource{{ID: "x", Name: "x", OSQuotaField: name}}); err != nil {
+			t.Errorf("known field %q rejected: %v", name, err)
+		}
+	}
+}
+
+func TestCore_RGWQuotaAccountsAsObjectStorage(t *testing.T) {
+	got := rgwRes("object-gb").Core()
+	if got.Accounts != common.AccountsObjectStorage {
+		t.Fatalf("Accounts = %q, want %q", got.Accounts, common.AccountsObjectStorage)
+	}
+}
+
+func TestRGWQuotaResources(t *testing.T) {
+	defs := []ManagedResource{countRes("cores"), rgwRes("object-gb"), {ID: "s", Name: "s", OSQuotaField: "gigabytes"}}
+	got := RGWQuotaResources(defs)
+	if len(got) != 1 || got[0].ID != "object-gb" {
+		t.Fatalf("got %+v", got)
+	}
+}

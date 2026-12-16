@@ -78,6 +78,9 @@ type ManagedResource struct {
 	// When true, the reconciler compares OS in-use against OS limit and sets
 	// Overcommitted on the project if in-use exceeds the configured quota.
 	OSOvercommitCheck bool `json:"os_overcommit_check,omitempty"`
+
+	// RGWQuota marks a quantity in GB that is carried out as the user quota of the project's Ceph RGW user rather than as an OpenStack quota. It excludes os_quota_field.
+	RGWQuota bool `json:"rgw_quota,omitempty"`
 }
 
 func (m ManagedResource) IsBool() bool  { return m.Kind == common.KindBool }
@@ -106,6 +109,9 @@ func (m ManagedResource) Core() common.Resource {
 	case "gigabytes":
 		r.Accounts = common.AccountsStorage
 	}
+	if m.RGWQuota {
+		r.Accounts = common.AccountsObjectStorage
+	}
 	if m.Grant != nil {
 		r.GrantType = m.Grant.Type
 	}
@@ -117,6 +123,17 @@ func CoreResources(defs []ManagedResource) []common.Resource {
 	out := make([]common.Resource, len(defs))
 	for i, d := range defs {
 		out[i] = d.Core()
+	}
+	return out
+}
+
+// RGWQuotaResources are the quantities of a catalogue carried out as an RGW user quota.
+func RGWQuotaResources(defs []ManagedResource) []ManagedResource {
+	var out []ManagedResource
+	for _, d := range defs {
+		if d.RGWQuota {
+			out = append(out, d)
+		}
 	}
 	return out
 }
@@ -175,6 +192,20 @@ func ValidateManagedResources(defs []ManagedResource) error {
 // quota field" is indistinguishable from a deliberate choice. That one is caught
 // by reading the startup log, where the effective catalogue is printed.
 func validateQuotaMapping(d ManagedResource) error {
+	// The reconciler skips a field it does not know without a word, so a typo here would leave every project without that quota.
+	if d.OSQuotaField != "" {
+		if _, ok := QuotaFields[d.OSQuotaField]; !ok {
+			return fmt.Errorf("resource %q: unknown os_quota_field %q", d.ID, d.OSQuotaField)
+		}
+	}
+	if d.OSLinkedField != "" {
+		if _, ok := QuotaFields[d.OSLinkedField]; !ok {
+			return fmt.Errorf("resource %q: unknown os_linked_field %q", d.ID, d.OSLinkedField)
+		}
+	}
+	if err := validateRGWQuota(d); err != nil {
+		return err
+	}
 	if d.OSQuotaField != "" {
 		return nil
 	}
@@ -186,6 +217,23 @@ func validateQuotaMapping(d ManagedResource) error {
 	}
 	if d.OSLinkedField != "" {
 		return fmt.Errorf("resource %q: os_linked_field mirrors a quota field, but none is set", d.ID)
+	}
+	return nil
+}
+
+// validateRGWQuota keeps rgw_quota to what the RGW user quota can carry: a quantity in GB that has no OpenStack quota field.
+func validateRGWQuota(d ManagedResource) error {
+	if !d.RGWQuota {
+		return nil
+	}
+	if !d.IsCount() {
+		return fmt.Errorf("resource %q: rgw_quota is only valid for a quantity", d.ID)
+	}
+	if d.OSQuotaField != "" || d.OSLinkedField != "" || d.OSMultiplier != 0 || d.OSOvercommitCheck {
+		return fmt.Errorf("resource %q: rgw_quota cannot be combined with an OpenStack quota mapping", d.ID)
+	}
+	if d.Unit != "GB" {
+		return fmt.Errorf("resource %q: rgw_quota is in GB, not %q", d.ID, d.Unit)
 	}
 	return nil
 }

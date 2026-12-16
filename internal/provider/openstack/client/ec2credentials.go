@@ -63,7 +63,7 @@ func (c *OpenStackClient) DeleteEC2Credential(userID, access string) error {
 	return nil
 }
 
-// RevokeEC2Credentials deletes all EC2 credentials of the user in the project and returns how many it deleted. It goes on after a failed delete and returns the first error, so the next pass finds what is left. Only the project's credentials are touched; those of other projects stay.
+// RevokeEC2Credentials deletes all EC2 credentials of the user in the project and returns how many it deleted. It goes on after a failed delete and returns the first error, so that one failure does not keep the other keys alive; nothing retries it later. Only the project's credentials are touched; those of other projects stay.
 func (c *OpenStackClient) RevokeEC2Credentials(userID, projectID string) (int, error) {
 	list, err := c.ListEC2Credentials(userID, projectID)
 	if err != nil {
@@ -83,7 +83,7 @@ func (c *OpenStackClient) RevokeEC2Credentials(userID, projectID string) (int, e
 	return deleted, first
 }
 
-// revokeAfterRemoval revokes a person's S3 keys of the project after they lost their right to hold them. A failure is logged and goes no further: the sync of the members must not stop for it, and the next pass tries again, because a person without a role who still has keys is found by the listing. The log names the user and the project and never a secret.
+// revokeAfterRemoval revokes a person's S3 keys of the project after they lost their right to hold them. A failure is logged and not retried: once the role is gone the reconciler no longer sees the person in this project, and Keystone cannot list credentials per project. Without the role the RGW rejects the key; a key left behind only works again if the person is taken into the project again, which is accepted on purpose. The sync of the members does not stop for it, and the log names the user and the project and never a secret.
 func (c *OpenStackClient) revokeAfterRemoval(userID, projectID string) {
 	n, err := c.RevokeEC2Credentials(userID, projectID)
 	if err != nil {

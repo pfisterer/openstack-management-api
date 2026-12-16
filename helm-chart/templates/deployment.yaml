@@ -238,6 +238,30 @@ spec:
                   key: aiaas-tree-token
             {{- end }}
             {{- end }}
+            {{- with .Values.openstackManagementApi.rgw }}
+            {{- if .publicEndpoint }}
+            # The S3 URL people use; without it /v1/config reports no object storage.
+            - name: S3_PUBLIC_ENDPOINT
+              value: {{ .publicEndpoint | quote }}
+            {{- end }}
+            {{- if .adminEndpoint }}
+            # The RGW admin API (quota per project, measurement); all three of endpoint and keys, or none.
+            - name: RGW_ADMIN_ENDPOINT
+              value: {{ .adminEndpoint | quote }}
+            - name: RGW_REGION
+              value: {{ .region | default "DHBW-MA" | quote }}
+            - name: RGW_ADMIN_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: rgw-admin-access-key
+            - name: RGW_ADMIN_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: rgw-admin-secret-key
+            {{- end }}
+            {{- end }}
             {{- with .Values.openstackManagementApi.notify }}
             {{- if .url }}
             # The notification service (pfisterer/notifications): events on waiting approvals and decisions, withdrawn allocations, ending projects.

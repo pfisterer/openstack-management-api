@@ -196,8 +196,10 @@ type AppConfiguration struct {
 	// ServiceReadTokens (from SERVICE_READ_TOKENS, "name=secret,name=secret") are the tokens other services read the routes for services with (GET /v1/areas/latex/access, the deprecated GET /v1/areas/latex/projects), by name — today overleaf-sync, the Overleaf side of the area LaTeX. Never logged.
 	ServiceReadTokens map[string]string `json:"-"`
 	// AIaaS is where the AI service (aiaas-management-api) is and the token of the tree there; no URL = the provider is off.
-	AIaaS                 AIaaSConfig `json:"aiaas"`
-	ServiceTimeoutSeconds int         `json:"service_timeout_seconds"`
+	AIaaS AIaaSConfig `json:"aiaas"`
+	// RGW is the object storage (Ceph RGW): the admin access for quotas and measurement, and the public S3 endpoint shown to people.
+	RGW                   RGWConfig `json:"rgw"`
+	ServiceTimeoutSeconds int       `json:"service_timeout_seconds"`
 	// MaxAuthorizedUsers caps the members of a project of OpenStack (osclient.Rules): each entry costs the reconciler Keystone work on every run (a group plus an account per member), so the ceiling bounds what a single request can trigger. A course or department belongs in as ONE group token, not as N entries.
 	MaxAuthorizedUsers int `json:"max_authorized_users"`
 	// MaxAuthorizedUsersOther caps the members of a project of the AI service (aiaas.Rules) and of one no provider concerns yet (the tree's own ceiling): no Keystone work, so it may be far higher.
@@ -317,7 +319,13 @@ func loadAppConfiguration() (AppConfiguration, error) {
 		return AppConfiguration{}, err
 	}
 
+	rgwConfig, err := loadRGWConfig()
+	if err != nil {
+		return AppConfiguration{}, err
+	}
+
 	cfg := AppConfiguration{
+		RGW: rgwConfig,
 		Storage: StorageConfiguration{
 			Type:             strings.ToLower(strings.TrimSpace(envconf.String("DB_TYPE", "memory"))),
 			ConnectionString: envconf.String("DB_CONNECTION_STRING", "host=localhost user=postgres password=postgres dbname=openstack_management_api port=5432 sslmode=disable TimeZone=UTC"),
@@ -514,6 +522,41 @@ type AIaaSConfig struct {
 	DeleteGraceDays int `json:"delete_grace_days"`
 }
 
+// RGWConfig is the object storage (Ceph RGW). The admin access (endpoint and both keys) switches quota and measurement on; PublicEndpoint is the S3 URL people use and is independent of it.
+type RGWConfig struct {
+	AdminEndpoint  string `json:"admin_endpoint"`
+	AccessKey      string `json:"-"`
+	SecretKey      string `json:"-"`
+	Region         string `json:"region"`
+	PublicEndpoint string `json:"public_endpoint"`
+}
+
+// AdminEnabled is whether the admin client is built: endpoint and both keys are set.
+func (c RGWConfig) AdminEnabled() bool {
+	return c.AdminEndpoint != "" && c.AccessKey != "" && c.SecretKey != ""
+}
+
+// loadRGWConfig reads RGW_ADMIN_ENDPOINT, RGW_ADMIN_ACCESS_KEY, RGW_ADMIN_SECRET_KEY, RGW_REGION (default DHBW-MA) and S3_PUBLIC_ENDPOINT. All three admin settings or none: a half-set admin access is a startup error, since it would otherwise silently leave the quota unenforced.
+func loadRGWConfig() (RGWConfig, error) {
+	c := RGWConfig{
+		AdminEndpoint:  strings.TrimRight(envconf.String("RGW_ADMIN_ENDPOINT", ""), "/"),
+		AccessKey:      envconf.String("RGW_ADMIN_ACCESS_KEY", ""),
+		SecretKey:      envconf.String("RGW_ADMIN_SECRET_KEY", ""),
+		Region:         envconf.String("RGW_REGION", "DHBW-MA"),
+		PublicEndpoint: strings.TrimRight(envconf.String("S3_PUBLIC_ENDPOINT", ""), "/"),
+	}
+	set := 0
+	for _, v := range []string{c.AdminEndpoint, c.AccessKey, c.SecretKey} {
+		if v != "" {
+			set++
+		}
+	}
+	if set != 0 && set != 3 {
+		return RGWConfig{}, fmt.Errorf("RGW_ADMIN_ENDPOINT, RGW_ADMIN_ACCESS_KEY and RGW_ADMIN_SECRET_KEY must be set all together or not at all")
+	}
+	return c, nil
+}
+
 // providerResourcesEnv holds the resources of the providers besides OpenStack
 // as a JSON object from provider name to an array of resources, e.g.
 // {"aiaas": [{"id": "ws-vcpu-hours", "name": "Workspace CPU", "kind": "window", "window": "30d", "area": "workspaces"}]}; every resource names its area.
@@ -672,6 +715,13 @@ func startupConfig(c AppConfiguration) map[string]any {
 			"interval_seconds":       c.AIaaS.IntervalSeconds,
 			"class_interval_seconds": c.AIaaS.ClassIntervalSeconds,
 			"delete_grace_days":      c.AIaaS.DeleteGraceDays,
+		},
+		"rgw": map[string]any{
+			"admin_endpoint":  c.RGW.AdminEndpoint,
+			"access_key":      redact.Secret(c.RGW.AccessKey),
+			"secret_key":      redact.Secret(c.RGW.SecretKey),
+			"region":          c.RGW.Region,
+			"public_endpoint": c.RGW.PublicEndpoint,
 		},
 		"service_timeout_seconds":    c.ServiceTimeoutSeconds,
 		"max_authorized_users":       c.MaxAuthorizedUsers,

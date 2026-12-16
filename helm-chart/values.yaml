@@ -60,6 +60,14 @@ openstackManagementApi:
     # Days after a project's end (or its release, if earlier) when its Lab/AI part — workspaces, homes, shared folder — is deleted, and a released project's leaf with it unless OpenStack still carries it out; 0 = never. Keep it equal to reconciler.releasedDeleteGraceDays.
     deleteGraceDays: 14
 
+  # Object storage (Ceph RGW). publicEndpoint is the S3 URL people use (empty = /v1/config reports no object storage). adminEndpoint, adminAccessKey and adminSecretKey (the RGW admin user, users=read,write; buckets=read) switch the quota per project and the measurement on, all three or none; the keys go into the Secret (keys rgw-admin-access-key, rgw-admin-secret-key; with existingSecret they have to be there when adminEndpoint is set).
+  rgw:
+    publicEndpoint: ""
+    adminEndpoint: ""
+    adminAccessKey: ""
+    adminSecretKey: ""
+    region: "DHBW-MA"
+
   # The notification service (pfisterer/notifications). url empty = no events. The token goes into the Secret (key notify-token); with existingSecret it has to be there.
   notify:
     url: ""

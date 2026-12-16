@@ -88,6 +88,17 @@
           },
           "additionalProperties": false
         },
+        "rgw": {
+          "type": "object",
+          "properties": {
+            "publicEndpoint": { "type": "string" },
+            "adminEndpoint": { "type": "string" },
+            "adminAccessKey": { "type": "string" },
+            "adminSecretKey": { "type": "string" },
+            "region": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
         "featureGates": {
           "type": "object",
           "additionalProperties": { "type": "array", "items": { "type": "string" } }

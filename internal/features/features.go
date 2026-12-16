@@ -23,8 +23,11 @@ const Everyone = "*"
 // LaTeX is the gate of the area LaTeX: it hides the area in the portal, like every gate. Access to Overleaf itself does not ask it (GET /v1/areas/latex/access goes by the auto-approve budgets).
 const LaTeX = "latex"
 
-// Known are the gates this version knows: /v1/config answers for each of them, open unless configured otherwise. latex hides the area LaTeX in the portal (on production at first only for the root admins: budgets inheriting the root's limit would otherwise offer it).
-var Known = []string{"estimator", "assistant", LaTeX}
+// Storage is the gate of the object storage (S3) page of Cloud: it hides the menu entry and the page /cloud/storage. The API behind it (S3 keys, /object-storage) does not ask it; without S3_PUBLIC_ENDPOINT the page is gone anyway.
+const Storage = "storage"
+
+// Known are the gates this version knows: /v1/config answers for each of them, open unless configured otherwise. latex hides the area LaTeX in the portal (on production at first only for the root admins: budgets inheriting the root's limit would otherwise offer it); storage hides the object storage page (on production at first only for one person, to try it out).
+var Known = []string{"estimator", "assistant", LaTeX, Storage}
 
 // Gates maps a gate's name to the tokens it is open to (see the package comment).
 type Gates map[string]common.TokenList

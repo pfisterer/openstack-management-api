@@ -83,3 +83,38 @@ func TestGetConfig_ShipsTheGPUClass(t *testing.T) {
 		t.Fatalf("gpu_class lost on the way: %s", rec.Body.String())
 	}
 }
+
+// A quantity carried out as object storage (rgw_quota, accounted as object_storage) says so to the browser: the cloud page offers a project with only object storage from it, and nothing else tells that resource apart from block storage.
+func TestGetConfig_MarksObjectStorage(t *testing.T) {
+	store, sugar := newTestStore(t)
+	cat := common.StaticCatalog{
+		{ID: "object-gb", Name: "Object storage", Unit: "GB", ShowOnUI: true, Accounts: common.AccountsObjectStorage},
+		{ID: "storage", Name: "Storage", Unit: "GB", ShowOnUI: true, Accounts: common.AccountsStorage},
+	}
+	router := webserver.SetupGinWebserver(webserver.SetupConfig{
+		DevMode:         true,
+		Log:             sugar,
+		API:             webserver.APIConfig{Identity: testIdentity(store, sugar), Catalog: cat, ActAsTokens: rootAdminTokens},
+		RootAdminTokens: rootAdminTokens,
+		AuthMiddleware:  dev.DummyAuthMiddleware(""),
+	})
+
+	rec := do(t, router, http.MethodGet, "/v1/config", userRoot, nil)
+	assertStatus(t, rec, http.StatusOK)
+	var payload struct {
+		Resources []struct {
+			ID            string `json:"id"`
+			ObjectStorage bool   `json:"object_storage"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	got := map[string]bool{}
+	for _, r := range payload.Resources {
+		got[r.ID] = r.ObjectStorage
+	}
+	if !got["object-gb"] || got["storage"] {
+		t.Fatalf("object_storage = %v, want only object-gb: %s", got, rec.Body.String())
+	}
+}

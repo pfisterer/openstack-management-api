@@ -408,26 +408,29 @@ type uiResource struct {
 	Accounting string `json:"accounting" enums:"allocation,consumption"`
 	// GPUClass is the pool, tier, GPU types and lending of a GPU class's resources, so the UI can arrange them by pool.
 	GPUClass *common.GPUClassInfo `json:"gpu_class,omitempty"`
+	// ObjectStorage marks the quantity carried out as the project's S3 object storage (rgw_quota): the UI offers a project with only object storage from it.
+	ObjectStorage bool `json:"object_storage,omitempty"`
 }
 
 func uiResourceFrom(r common.Resource) uiResource {
 	return uiResource{
-		ID:         r.ID,
-		Name:       r.Name,
-		Default:    r.Default,
-		Min:        r.Min,
-		Max:        r.Max,
-		Unit:       r.Unit,
-		Message:    r.Message,
-		Kind:       r.Kind,
-		Group:      r.Group,
-		ShowOnUI:   r.ShowOnUI,
-		GrantType:  r.GrantType,
-		Provider:   r.Provider,
-		Area:       r.InArea(),
-		Window:     r.Window,
-		GPUClass:   r.GPUClass,
-		Accounting: cmp.Or(r.Accounting, common.AccountingAllocation),
+		ID:            r.ID,
+		Name:          r.Name,
+		Default:       r.Default,
+		Min:           r.Min,
+		Max:           r.Max,
+		Unit:          r.Unit,
+		Message:       r.Message,
+		Kind:          r.Kind,
+		Group:         r.Group,
+		ShowOnUI:      r.ShowOnUI,
+		GrantType:     r.GrantType,
+		Provider:      r.Provider,
+		Area:          r.InArea(),
+		Window:        r.Window,
+		GPUClass:      r.GPUClass,
+		Accounting:    cmp.Or(r.Accounting, common.AccountingAllocation),
+		ObjectStorage: r.Accounts == common.AccountsObjectStorage,
 	}
 }
 

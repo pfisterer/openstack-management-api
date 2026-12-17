@@ -27,10 +27,18 @@ type EC2Credentials interface {
 
 var _ EC2Credentials = (*OpenStackClient)(nil)
 
+// ec2Svc is the identity client for the EC2 calls: the project-scoped one where there is one. Keystone allows identity:ec2_* only to tokens scoped to a project or the system (their scope types; a policy file cannot widen them), so the domain-scoped token of the service user gets 403 even with the role admin, while its token for the scope parent, where admin is inherited, may manage the keys of anyone.
+func (c *OpenStackClient) ec2Svc() *gophercloud.ServiceClient {
+	if s := c.projectScoped.Load(); s != nil && s.identity != nil {
+		return s.identity
+	}
+	return c.Identity
+}
+
 // ListEC2Credentials returns the user's EC2 credentials of one project, without their secrets. Credentials of the user's other projects are not returned.
 func (c *OpenStackClient) ListEC2Credentials(userID, projectID string) ([]EC2Credential, error) {
 	var out []EC2Credential
-	err := ec2credentials.List(c.Identity, userID).EachPage(func(page pagination.Page) (bool, error) {
+	err := ec2credentials.List(c.ec2Svc(), userID).EachPage(func(page pagination.Page) (bool, error) {
 		list, err := ec2credentials.ExtractCredentials(page)
 		if err != nil {
 			return false, err
@@ -50,7 +58,7 @@ func (c *OpenStackClient) ListEC2Credentials(userID, projectID string) ([]EC2Cre
 
 // CreateEC2Credential creates an EC2 credential for the user in the project and returns it with its secret, the only time the secret is available to the portal's caller.
 func (c *OpenStackClient) CreateEC2Credential(userID, projectID string) (EC2Credential, error) {
-	cr, err := ec2credentials.Create(c.Identity, userID, ec2credentials.CreateOpts{TenantID: projectID}).Extract()
+	cr, err := ec2credentials.Create(c.ec2Svc(), userID, ec2credentials.CreateOpts{TenantID: projectID}).Extract()
 	if err != nil {
 		return EC2Credential{}, fmt.Errorf("create EC2 credential for user %s: %w", userID, err)
 	}
@@ -59,7 +67,7 @@ func (c *OpenStackClient) CreateEC2Credential(userID, projectID string) (EC2Cred
 
 // DeleteEC2Credential deletes the user's EC2 credential with the given access key. A credential Keystone does not have (any more) is an error that IsNotFound recognises.
 func (c *OpenStackClient) DeleteEC2Credential(userID, access string) error {
-	if err := ec2credentials.Delete(c.Identity, userID, access).ExtractErr(); err != nil {
+	if err := ec2credentials.Delete(c.ec2Svc(), userID, access).ExtractErr(); err != nil {
 		return fmt.Errorf("delete EC2 credential of user %s: %w", userID, err)
 	}
 	return nil

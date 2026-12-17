@@ -238,3 +238,26 @@ func TestDeleteEC2Credential_404IsNotFound(t *testing.T) {
 		t.Error("nil is not a 404")
 	}
 }
+
+// Keystone takes the EC2 calls only from a token scoped to a project or the system, not to a domain (scope types of identity:ec2_*): with a project-scoped client, they go there, and the domain-scoped one is never asked.
+func TestEC2Credentials_UseTheProjectScopedIdentity(t *testing.T) {
+	stub := newEC2Stub(t)
+	stub.creds["u1"] = []map[string]string{credential("a1", "p1")}
+	domain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("domain-scoped client asked: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(domain.Close)
+	c := stub.client()
+	c.projectScoped.Store(&projectScopedServices{identity: c.Identity})
+	c.Identity = &gophercloud.ServiceClient{Endpoint: domain.URL + "/", ProviderClient: &gophercloud.ProviderClient{}}
+	if got, err := c.ListEC2Credentials("u1", "p1"); err != nil || len(got) != 1 {
+		t.Fatalf("list: %v %v", got, err)
+	}
+	if _, err := c.CreateEC2Credential("u1", "p1"); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := c.DeleteEC2Credential("u1", "a1"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+}

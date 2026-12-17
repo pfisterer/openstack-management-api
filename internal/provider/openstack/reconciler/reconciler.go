@@ -503,7 +503,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Counters, error) {
 			r.syncMembers(leaf, created.ID)
 			r.syncGroupAssignments(leaf, created.ID, groupTokenToOSID)
 			r.sweepS3Keys(ctx, leaf, groupMembers, &res)
-			// The quota of the object storage, in the same pass: its user usually does not exist yet, then the next pass sets it.
+			// The quota of the object storage, in the same pass: syncRGW creates the project's RGW user with it.
 			objects := r.syncRGW(ctx, rgwState, leaf, created.ID)
 			r.recordSyncErrors(ctx, leaf, objects.Attempted, objects.Errs)
 		} else {

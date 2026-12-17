@@ -91,7 +91,7 @@ func usedGB(bytes int64) int {
 	return int(min(gb, math.MaxInt32))
 }
 
-// syncRGW sets the user quota of the project's RGW user for each rgw_quota resource of the catalogue and reads what the user stores. The user is the bare Keystone project ID; it does not exist before the project's first access, which is skipped without an error and tried again in the next pass. Any other failure is a sync error of the resource and does not stop the pass; an RGW that does not answer also makes pass skip it for the remaining projects. Nothing happens without a client, without such a resource, or in a dry run.
+// syncRGW sets the user quota of the project's RGW user for each rgw_quota resource of the catalogue and reads what the user stores. The user is the bare Keystone project ID; one that does not exist yet is created (without keys, named as the Keystone project) and gets its quota right away, so a project never stores without its quota. Any other failure is a sync error of the resource and does not stop the pass; an RGW that does not answer also makes pass skip it for the remaining projects. Nothing happens without a client, without such a resource, or in a dry run.
 func (r *Reconciler) syncRGW(ctx context.Context, pass *rgwPass, leaf model.Node, projectID string) rgwOutcome {
 	var out rgwOutcome
 	defs := osclient.RGWQuotaResources(r.resources())
@@ -134,15 +134,20 @@ func (r *Reconciler) syncRGW(ctx context.Context, pass *rgwPass, leaf model.Node
 		}
 		callCtx, cancel := context.WithTimeout(ctx, timeout)
 		err := r.cfg.RGW.SetUserQuota(callCtx, projectID, quotaBytes(limit[def.ID]))
+		if errors.Is(err, rgw.ErrNoSuchUser) {
+			// Not used yet: create the user now, so that it has its quota from the first access on (RGW would create it at that access, without one).
+			if err = r.cfg.RGW.CreateUser(callCtx, projectID, buildProjectName(leaf)); err == nil {
+				r.log.Infow("Created the object storage user of a project", "os_project_id", projectID, "node_id", leaf.ID)
+				err = r.cfg.RGW.SetUserQuota(callCtx, projectID, quotaBytes(limit[def.ID]))
+			}
+		}
 		var usage rgw.Usage
 		if err == nil {
 			usage, err = r.cfg.RGW.UserStats(callCtx, projectID)
 		}
 		cancel()
 		if err != nil {
-			if !errors.Is(err, rgw.ErrNoSuchUser) {
-				fail(def, fmt.Errorf("object storage: %w", err))
-			}
+			fail(def, fmt.Errorf("object storage: %w", err))
 			carry(def)
 			continue
 		}

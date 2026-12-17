@@ -17,8 +17,11 @@ import (
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 )
 
-// ErrNoSuchUser is the answer for a project whose RGW user does not exist yet: RGW creates it at the first access of the project, so the caller skips it and tries again in the next run.
+// ErrNoSuchUser is the answer for a project whose RGW user does not exist yet: RGW would create it, without a quota, at the first access of the project, so the reconciler creates it first (CreateUser).
 var ErrNoSuchUser = errors.New("rgw: no such user")
+
+// errUserExists is RGW's 409 UserAlreadyExists, which CreateUser takes as success.
+var errUserExists = errors.New("rgw: user already exists")
 
 // Usage is what a user stores: bytes as RGW accounts them (size_actual) and the number of objects.
 type Usage struct {
@@ -36,6 +39,8 @@ type Bucket struct {
 // Admin is the part of the RGW admin API the portal uses. maxBytes < 0 of SetUserQuota switches the quota off.
 type Admin interface {
 	SetUserQuota(ctx context.Context, uid string, maxBytes int64) error
+	// CreateUser creates the user uid with displayName and without keys (the project's people use their Keystone EC2 keys); a user that exists already is no error.
+	CreateUser(ctx context.Context, uid, displayName string) error
 	UserStats(ctx context.Context, uid string) (Usage, error)
 	UserBuckets(ctx context.Context, uid string) ([]Bucket, error)
 }
@@ -99,6 +104,9 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values) 
 	if resp.StatusCode == http.StatusNotFound && e.Code == "NoSuchUser" {
 		return nil, ErrNoSuchUser
 	}
+	if resp.StatusCode == http.StatusConflict && e.Code == "UserAlreadyExists" {
+		return nil, errUserExists
+	}
 	return nil, fmt.Errorf("rgw: %s %s: status %d %s", method, path, resp.StatusCode, e.Code)
 }
 
@@ -114,6 +122,19 @@ func (c *client) SetUserQuota(ctx context.Context, uid string, maxBytes int64) e
 		q.Set("enabled", "true")
 	}
 	_, err := c.do(ctx, http.MethodPut, "/admin/user", q)
+	return err
+}
+
+// CreateUser is PUT /admin/user without generating a key (caps users=write). RGW takes a Keystone login for an existing user whatever its type (Ceph 20.2: RemoteApplier::load_acct_info looks the user up by the project ID and uses it), so a user created here serves the project as if RGW had created it at the first access, but with its quota from the start.
+func (c *client) CreateUser(ctx context.Context, uid, displayName string) error {
+	q := url.Values{}
+	q.Set("uid", uid)
+	q.Set("display-name", displayName)
+	q.Set("generate-key", "false")
+	_, err := c.do(ctx, http.MethodPut, "/admin/user", q)
+	if errors.Is(err, errUserExists) {
+		return nil
+	}
 	return err
 }
 

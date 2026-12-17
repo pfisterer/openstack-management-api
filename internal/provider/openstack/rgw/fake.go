@@ -18,12 +18,20 @@ type QuotaCall struct {
 	MaxBytes int64
 }
 
-// Fake is an in-memory Admin for tests of other packages: a user exists once it is in Users, any other is ErrNoSuchUser. Err, if set, is returned by every call instead.
+// CreateCall is one call of CreateUser on the Fake.
+type CreateCall struct {
+	UID         string
+	DisplayName string
+}
+
+// Fake is an in-memory Admin for tests of other packages: a user exists once it is in Users (CreateUser adds it), any other is ErrNoSuchUser. Err, if set, is returned by every call instead; CreateErr only by CreateUser.
 type Fake struct {
-	mu         sync.Mutex
-	Users      map[string]*FakeUser
-	QuotaCalls []QuotaCall
-	Err        error
+	mu          sync.Mutex
+	Users       map[string]*FakeUser
+	QuotaCalls  []QuotaCall
+	CreateCalls []CreateCall
+	Err         error
+	CreateErr   error
 }
 
 // NewFake is an empty Fake.
@@ -70,4 +78,20 @@ func (f *Fake) UserBuckets(_ context.Context, uid string) ([]Bucket, error) {
 		return nil, err
 	}
 	return append([]Bucket(nil), u.Buckets...), nil
+}
+
+func (f *Fake) CreateUser(_ context.Context, uid, displayName string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.CreateCalls = append(f.CreateCalls, CreateCall{UID: uid, DisplayName: displayName})
+	if f.Err != nil {
+		return f.Err
+	}
+	if f.CreateErr != nil {
+		return f.CreateErr
+	}
+	if _, ok := f.Users[uid]; !ok {
+		f.Users[uid] = &FakeUser{QuotaBytes: -1}
+	}
+	return nil
 }

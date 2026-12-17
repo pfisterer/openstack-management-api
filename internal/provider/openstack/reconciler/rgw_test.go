@@ -85,14 +85,43 @@ func TestSyncRGW_OvercommitWhenOverLimit(t *testing.T) {
 	}
 }
 
-func TestSyncRGW_NoSuchUserIsSkippedSilently(t *testing.T) {
+func TestSyncRGW_CreatesMissingUserWithQuota(t *testing.T) {
 	f := rgw.NewFake()
-	got := rgwReconciler(f, objectGB).syncRGW(context.Background(), &rgwPass{}, rgwLeaf(common.ProjectQuota{"object-gb": 5}, nil), "p")
+	leaf := rgwLeaf(common.ProjectQuota{"object-gb": 5}, nil)
+	leaf.Name = "Labor"
+	got := rgwReconciler(f, objectGB).syncRGW(context.Background(), &rgwPass{}, leaf, "p")
 	if len(got.Errs) != 0 {
-		t.Errorf("errs = %v, want none", got.Errs)
+		t.Fatalf("errs = %v, want none", got.Errs)
+	}
+	if len(f.CreateCalls) != 1 || f.CreateCalls[0].UID != "p" || f.CreateCalls[0].DisplayName != buildProjectName(leaf) {
+		t.Fatalf("create calls = %+v, want one for p named as the Keystone project", f.CreateCalls)
+	}
+	if u := f.Users["p"]; u == nil || u.QuotaBytes != 5*gib {
+		t.Fatalf("user = %+v, want the quota set right away", u)
+	}
+	if v, ok := got.InUse["object-gb"]; !ok || v != 0 {
+		t.Errorf("in use = %v, want 0 measured", got.InUse)
+	}
+}
+
+func TestSyncRGW_ExistingUserIsNotCreated(t *testing.T) {
+	f := rgw.NewFake()
+	f.Users["p"] = &rgw.FakeUser{}
+	rgwReconciler(f, objectGB).syncRGW(context.Background(), &rgwPass{}, rgwLeaf(common.ProjectQuota{"object-gb": 5}, nil), "p")
+	if len(f.CreateCalls) != 0 {
+		t.Fatalf("create calls = %+v, want none", f.CreateCalls)
+	}
+}
+
+func TestSyncRGW_FailedCreateIsASyncError(t *testing.T) {
+	f := rgw.NewFake()
+	f.CreateErr = errors.New("denied")
+	got := rgwReconciler(f, objectGB).syncRGW(context.Background(), &rgwPass{}, rgwLeaf(common.ProjectQuota{"object-gb": 5}, nil), "p")
+	if len(got.Errs) != 1 {
+		t.Fatalf("errs = %+v, want one on object-gb", got.Errs)
 	}
 	if _, ok := got.InUse["object-gb"]; ok {
-		t.Error("no usage may be reported for a user that does not exist")
+		t.Error("no usage may be reported for a user that could not be created")
 	}
 }
 
@@ -180,7 +209,9 @@ func TestSyncRGW_StoredUsageSurvivesAnError(t *testing.T) {
 }
 
 func TestSyncRGW_StoredUsageSurvivesMissingUser(t *testing.T) {
-	r := rgwReconciler(rgw.NewFake(), objectGB)
+	f := rgw.NewFake()
+	f.CreateErr = errors.New("denied")
+	r := rgwReconciler(f, objectGB)
 	leaf := rgwLeaf(common.ProjectQuota{"object-gb": 5}, common.ProjectQuota{"object-gb": 4})
 	out := r.syncRGW(context.Background(), &rgwPass{}, leaf, "p")
 	obs := out.observation(&tree.Observation{InUse: common.ProjectQuota{}}, leaf.Binding(osclient.Provider))

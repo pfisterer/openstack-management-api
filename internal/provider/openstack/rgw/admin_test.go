@@ -153,3 +153,41 @@ func TestFake(t *testing.T) {
 		t.Fatal(b)
 	}
 }
+
+func TestCreateUserSendsPutWithoutKey(t *testing.T) {
+	var got *http.Request
+	a := newTestAdmin(t, func(w http.ResponseWriter, r *http.Request) {
+		got = r.Clone(context.Background())
+		w.WriteHeader(http.StatusOK)
+	})
+	if err := a.CreateUser(context.Background(), "proj1", "ma-cloud-x"); err != nil {
+		t.Fatal(err)
+	}
+	q := got.URL.Query()
+	if got.Method != http.MethodPut || got.URL.Path != "/admin/user" || q.Get("uid") != "proj1" || q.Get("display-name") != "ma-cloud-x" || q.Get("generate-key") != "false" {
+		t.Fatalf("%s %s %v", got.Method, got.URL.Path, q)
+	}
+	if _, ok := q["quota"]; ok {
+		t.Fatalf("creating must not be a quota call: %v", q)
+	}
+}
+
+func TestCreateUserThatExistsIsNoError(t *testing.T) {
+	a := newTestAdmin(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"Code":"UserAlreadyExists"}`))
+	})
+	if err := a.CreateUser(context.Background(), "p", "n"); err != nil {
+		t.Fatalf("an existing user (RGW created it at the first access meanwhile) is fine, got %v", err)
+	}
+}
+
+func TestCreateUserOtherConflictIsAnError(t *testing.T) {
+	a := newTestAdmin(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"Code":"EmailExists"}`))
+	})
+	if err := a.CreateUser(context.Background(), "p", "n"); err == nil {
+		t.Fatal("want an error")
+	}
+}

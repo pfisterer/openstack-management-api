@@ -36,6 +36,10 @@ func TestSetUserQuotaSendsSignedPut(t *testing.T) {
 	if !strings.HasPrefix(auth, "AWS4-HMAC-SHA256 ") || !strings.Contains(auth, "/DHBW-MA/s3/aws4_request") || !strings.Contains(auth, "Credential=AKIATEST/") {
 		t.Fatalf("Authorization %q", auth)
 	}
+	// RGW takes a request as signed by the key only with the payload hash as a signed header (without it: 403 InvalidAccessKeyId, seen on newprod 17.12.2026).
+	if got.Header.Get("X-Amz-Content-Sha256") != emptyPayloadHash || !strings.Contains(auth, "x-amz-content-sha256") {
+		t.Fatalf("payload hash header %q, Authorization %q", got.Header.Get("X-Amz-Content-Sha256"), auth)
+	}
 	if strings.Contains(auth, "secret-test-key") {
 		t.Fatal("secret in header")
 	}

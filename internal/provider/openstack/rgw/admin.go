@@ -82,6 +82,8 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values) 
 	if err != nil {
 		return nil, fmt.Errorf("rgw: %s %s: %w", method, path, err)
 	}
+	// S3 (and so RGW) wants the payload hash as a signed header too; without it RGW does not take the request as signed with this key and answers 403 InvalidAccessKeyId.
+	req.Header.Set("X-Amz-Content-Sha256", emptyPayloadHash)
 	if err := c.signer.SignHTTP(ctx, c.creds, req, emptyPayloadHash, "s3", c.region, time.Now()); err != nil {
 		return nil, fmt.Errorf("rgw: sign %s %s: %w", method, path, err)
 	}

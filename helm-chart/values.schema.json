@@ -328,6 +328,7 @@
                   "os_multiplier": { "type": "integer" },
                   "os_linked_field": { "type": "string" },
                   "os_overcommit_check": { "type": "boolean" },
+                  "rgw_quota": { "type": "boolean" },
                   "grant": {
                     "type": "object",
                     "required": ["type", "target"],

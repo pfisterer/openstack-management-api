@@ -1,4 +1,4 @@
-// Package rgw is the client of the Ceph RGW admin API: the per-project user quota and the measured usage of the object storage. A project's RGW user is the bare Keystone project ID.
+// Package rgw is the client of the Ceph RGW admin API: the per-project user quota and the measured usage of the object storage. A project's RGW user is the bare Keystone project ID, or with rgw_keystone_implicit_tenants=true the project ID as tenant and user (<id>$<id>, ProjectUIDs).
 package rgw
 
 import (
@@ -43,6 +43,19 @@ type Admin interface {
 	CreateUser(ctx context.Context, uid, displayName string) error
 	UserStats(ctx context.Context, uid string) (Usage, error)
 	UserBuckets(ctx context.Context, uid string) ([]Bucket, error)
+	// DeleteUser deletes the user uid, never its data: RGW refuses a user that owns buckets. A user that does not exist is no error.
+	DeleteUser(ctx context.Context, uid string) error
+}
+
+// TenantUID is a project's user under rgw_keystone_implicit_tenants=true: the Keystone project ID as tenant and as user, written tenant$user.
+func TenantUID(projectID string) string { return projectID + "$" + projectID }
+
+// ProjectUIDs are the users that may be a project's, in the order RGW looks for them at a Keystone login: without tenants only the bare project ID; with rgw_keystone_implicit_tenants=true first the tenant's user (TenantUID), then the one without a tenant, which a project used before the switch keeps (tested on the HA test cluster 18.12.2026, Ceph 20.2.2). Never true with the setting s3: it does not fall back, so the projects of before lose their buckets.
+func ProjectUIDs(projectID string, tenants bool) []string {
+	if tenants {
+		return []string{TenantUID(projectID), projectID}
+	}
+	return []string{projectID}
 }
 
 // emptyPayloadHash is the SHA-256 of an empty body, which every admin call here has: the parameters are in the query.
@@ -135,6 +148,15 @@ func (c *client) CreateUser(ctx context.Context, uid, displayName string) error 
 	q.Set("generate-key", "false")
 	_, err := c.do(ctx, http.MethodPut, "/admin/user", q)
 	if errors.Is(err, errUserExists) {
+		return nil
+	}
+	return err
+}
+
+// DeleteUser is DELETE /admin/user with purge-data=false (caps users=write): a user owning buckets stays (RGW answers 409).
+func (c *client) DeleteUser(ctx context.Context, uid string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/admin/user", url.Values{"uid": {uid}, "purge-data": {"false"}})
+	if errors.Is(err, ErrNoSuchUser) {
 		return nil
 	}
 	return err

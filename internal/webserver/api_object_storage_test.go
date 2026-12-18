@@ -445,3 +445,22 @@ func TestObjectStorage_Overview(t *testing.T) {
 		t.Errorf("RGW failing %+v", o)
 	}
 }
+
+// With implicit tenants the overview reads the project's user as RGW picks it: <id>$<id> where it exists, else the user without a tenant of a project of before the switch.
+func TestObjectStorage_OverviewWithTenants(t *testing.T) {
+	fake := rgw.NewFake()
+	tr := newTestTree(t, objectStorageNodes(), testAccounting)
+	h := tr.router(func(c *webserver.SetupConfig) {
+		c.API.ObjectStorage = &webserver.ObjectStorageConfig{Endpoint: "https://s3.example:6780", Region: "DHBW-MA", Admin: fake, Keys: &fakeS3Keys{}, Tenants: true}
+		c.API.Catalog = common.StaticCatalog(osclient.CoreResources(append(append([]osclient.ManagedResource{}, managedResources...), objectGB)))
+	})
+
+	fake.Users["ks-p001"] = &rgw.FakeUser{Usage: rgw.Usage{Bytes: 1 << 30}, Buckets: []rgw.Bucket{{Name: "alt"}}}
+	if o := overview(t, h, "/v1/nodes/p_001/object-storage", userStudent); !o.Measured || len(o.Buckets) != 1 || o.Buckets[0].Name != "alt" {
+		t.Errorf("user without a tenant %+v", o)
+	}
+	fake.Users["ks-p001$ks-p001"] = &rgw.FakeUser{Buckets: []rgw.Bucket{{Name: "neu"}}}
+	if o := overview(t, h, "/v1/nodes/p_001/object-storage", userStudent); !o.Measured || len(o.Buckets) != 1 || o.Buckets[0].Name != "neu" {
+		t.Errorf("the tenant's user first %+v", o)
+	}
+}

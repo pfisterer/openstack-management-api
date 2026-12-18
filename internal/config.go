@@ -529,6 +529,8 @@ type RGWConfig struct {
 	SecretKey      string `json:"-"`
 	Region         string `json:"region"`
 	PublicEndpoint string `json:"public_endpoint"`
+	// ImplicitTenants says that the RGW runs with rgw_keystone_implicit_tenants=true (RGW_IMPLICIT_TENANTS): a project's user is <id>$<id>, one of before the switch that owns buckets keeps the bare ID. Never with the setting s3, which drops the users of before.
+	ImplicitTenants bool `json:"implicit_tenants"`
 }
 
 // AdminEnabled is whether the admin client is built: endpoint and both keys are set.
@@ -536,14 +538,15 @@ func (c RGWConfig) AdminEnabled() bool {
 	return c.AdminEndpoint != "" && c.AccessKey != "" && c.SecretKey != ""
 }
 
-// loadRGWConfig reads RGW_ADMIN_ENDPOINT, RGW_ADMIN_ACCESS_KEY, RGW_ADMIN_SECRET_KEY, RGW_REGION (default DHBW-MA) and S3_PUBLIC_ENDPOINT. All three admin settings or none: a half-set admin access is a startup error, since it would otherwise silently leave the quota unenforced.
+// loadRGWConfig reads RGW_ADMIN_ENDPOINT, RGW_ADMIN_ACCESS_KEY, RGW_ADMIN_SECRET_KEY, RGW_REGION (default DHBW-MA), RGW_IMPLICIT_TENANTS (default false) and S3_PUBLIC_ENDPOINT. All three admin settings or none: a half-set admin access is a startup error, since it would otherwise silently leave the quota unenforced.
 func loadRGWConfig() (RGWConfig, error) {
 	c := RGWConfig{
-		AdminEndpoint:  strings.TrimRight(envconf.String("RGW_ADMIN_ENDPOINT", ""), "/"),
-		AccessKey:      envconf.String("RGW_ADMIN_ACCESS_KEY", ""),
-		SecretKey:      envconf.String("RGW_ADMIN_SECRET_KEY", ""),
-		Region:         envconf.String("RGW_REGION", "DHBW-MA"),
-		PublicEndpoint: strings.TrimRight(envconf.String("S3_PUBLIC_ENDPOINT", ""), "/"),
+		AdminEndpoint:   strings.TrimRight(envconf.String("RGW_ADMIN_ENDPOINT", ""), "/"),
+		AccessKey:       envconf.String("RGW_ADMIN_ACCESS_KEY", ""),
+		SecretKey:       envconf.String("RGW_ADMIN_SECRET_KEY", ""),
+		Region:          envconf.String("RGW_REGION", "DHBW-MA"),
+		PublicEndpoint:  strings.TrimRight(envconf.String("S3_PUBLIC_ENDPOINT", ""), "/"),
+		ImplicitTenants: envconf.Bool("RGW_IMPLICIT_TENANTS", false),
 	}
 	set := 0
 	for _, v := range []string{c.AdminEndpoint, c.AccessKey, c.SecretKey} {

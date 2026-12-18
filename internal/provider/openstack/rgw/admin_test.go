@@ -195,3 +195,62 @@ func TestCreateUserOtherConflictIsAnError(t *testing.T) {
 		t.Fatal("want an error")
 	}
 }
+
+func TestDeleteUserSendsDeleteWithoutPurge(t *testing.T) {
+	var got *http.Request
+	a := newTestAdmin(t, func(w http.ResponseWriter, r *http.Request) {
+		got = r.Clone(context.Background())
+		w.WriteHeader(http.StatusOK)
+	})
+	if err := a.DeleteUser(context.Background(), "proj1"); err != nil {
+		t.Fatal(err)
+	}
+	q := got.URL.Query()
+	if got.Method != http.MethodDelete || got.URL.Path != "/admin/user" || q.Get("uid") != "proj1" || q.Get("purge-data") != "false" {
+		t.Fatalf("%s %s %v", got.Method, got.URL.Path, q)
+	}
+}
+
+// RGW refuses to delete a user that owns buckets (409 BucketAlreadyExists without purge-data, seen on the HA test cluster 18.12.2026): an error, never a silent purge.
+func TestDeleteUserWithBucketsIsAnError(t *testing.T) {
+	a := newTestAdmin(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"Code":"BucketAlreadyExists"}`))
+	})
+	if err := a.DeleteUser(context.Background(), "p"); err == nil {
+		t.Fatal("want an error")
+	}
+}
+
+func TestDeleteUserThatIsGoneIsNoError(t *testing.T) {
+	a := newTestAdmin(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"Code":"NoSuchUser"}`))
+	})
+	if err := a.DeleteUser(context.Background(), "p"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProjectUIDs(t *testing.T) {
+	if got := ProjectUIDs("abc", false); len(got) != 1 || got[0] != "abc" {
+		t.Fatal(got)
+	}
+	// RGW (implicit tenants) looks for the tenant's user first and falls back to the one without a tenant.
+	if got := ProjectUIDs("abc", true); len(got) != 2 || got[0] != "abc$abc" || got[1] != "abc" {
+		t.Fatal(got)
+	}
+}
+
+func TestFakeDeleteUser(t *testing.T) {
+	f := NewFake()
+	ctx := context.Background()
+	f.Users["p"] = &FakeUser{Buckets: []Bucket{{Name: "b"}}}
+	if err := f.DeleteUser(ctx, "p"); err == nil {
+		t.Fatal("a user with buckets is not deleted")
+	}
+	f.Users["p"].Buckets = nil
+	if err := f.DeleteUser(ctx, "p"); err != nil || f.Users["p"] != nil || len(f.DeleteCalls) != 2 {
+		t.Fatalf("%v %v %v", err, f.Users, f.DeleteCalls)
+	}
+}

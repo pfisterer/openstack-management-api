@@ -38,6 +38,8 @@ type ObjectStorageConfig struct {
 	Region   string
 	// Admin reads what a project stores; nil without RGW admin access, then nothing is measured and /v1/config reports quotas false.
 	Admin rgw.Admin
+	// Tenants: the RGW runs with rgw_keystone_implicit_tenants=true, so a project's user is <id>$<id> or, for a project of before the switch, the bare ID (rgw.ProjectUIDs).
+	Tenants bool
 	// Keys is Keystone's side of the keys; nil (no OpenStack connection configured) answers the key routes with 503.
 	Keys S3KeysAPI
 }
@@ -335,20 +337,27 @@ func getObjectStorage(cfg APIConfig) gin.HandlerFunc {
 	}
 }
 
-// measureObjectStorage reads what the RGW user uid stores and its buckets into out. A user the RGW does not know yet stores nothing; any other failure leaves out unmeasured and is logged.
-func (cfg APIConfig) measureObjectStorage(ctx context.Context, uid string, out *ObjectStorageOverview) {
+// measureObjectStorage reads what the RGW user of the Keystone project projectID stores and its buckets into out: the first of rgw.ProjectUIDs the RGW knows, as RGW picks it at a login. A project whose user the RGW does not know yet stores nothing; any other failure leaves out unmeasured and is logged.
+func (cfg APIConfig) measureObjectStorage(ctx context.Context, projectID string, out *ObjectStorageOverview) {
 	ctx, cancel := context.WithTimeout(ctx, rgwReadTimeout)
 	defer cancel()
-	usage, err := cfg.ObjectStorage.Admin.UserStats(ctx, uid)
+	var usage rgw.Usage
 	var buckets []rgw.Bucket
-	if err == nil {
-		buckets, err = cfg.ObjectStorage.Admin.UserBuckets(ctx, uid)
+	var err error
+	for _, uid := range rgw.ProjectUIDs(projectID, cfg.ObjectStorage.Tenants) {
+		usage, err = cfg.ObjectStorage.Admin.UserStats(ctx, uid)
+		if err == nil {
+			buckets, err = cfg.ObjectStorage.Admin.UserBuckets(ctx, uid)
+		}
+		if !errors.Is(err, rgw.ErrNoSuchUser) {
+			break
+		}
 	}
 	switch {
 	case errors.Is(err, rgw.ErrNoSuchUser):
 		usage, buckets = rgw.Usage{}, nil
 	case err != nil:
-		cfg.Log.Warnw("Could not read the object storage of a project", "os_project_id", uid, "error", err)
+		cfg.Log.Warnw("Could not read the object storage of a project", "os_project_id", projectID, "error", err)
 		return
 	}
 	used := math.Round(float64(usage.Bytes)/float64(1<<30)*100) / 100

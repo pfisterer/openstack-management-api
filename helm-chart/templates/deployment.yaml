@@ -249,6 +249,11 @@ spec:
             - name: RGW_REGION
               value: {{ .region | default "DHBW-MA" | quote }}
             {{- end }}
+            {{- if .implicitTenants }}
+            # The RGW runs with rgw_keystone_implicit_tenants=true: a project's user is <id>$<id> (never with the setting s3).
+            - name: RGW_IMPLICIT_TENANTS
+              value: "true"
+            {{- end }}
             {{- if .adminEndpoint }}
             # The RGW admin API (quota per project, measurement); all three of endpoint and keys, or none.
             - name: RGW_ADMIN_ENDPOINT

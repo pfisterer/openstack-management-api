@@ -138,6 +138,8 @@ type Config struct {
 	ContactTagPrefix string
 	// RGW is the admin client of the object storage (Ceph RGW). nil switches the quota and the measurement of rgw_quota resources off.
 	RGW rgw.Admin
+	// RGWTenants: the RGW runs with rgw_keystone_implicit_tenants=true, so a project gets its own namespace of buckets with its user <id>$<id> (rgw.TenantUID); a project that owns buckets under the user without a tenant keeps that one. See rgwUser.
+	RGWTenants bool
 }
 
 // Counters is what one run did; GetStatus reports the last successful run's.

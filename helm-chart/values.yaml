@@ -67,6 +67,8 @@ openstackManagementApi:
     adminAccessKey: ""
     adminSecretKey: ""
     region: "DHBW-MA"
+    # true when the RGW runs with rgw_keystone_implicit_tenants=true (each project its own namespace of buckets, user <id>$<id>); a project that owns buckets under the user without a tenant keeps it, empty users without a tenant are moved. Never with the setting s3.
+    implicitTenants: false
 
   # The notification service (pfisterer/notifications). url empty = no events. The token goes into the Secret (key notify-token); with existingSecret it has to be there.
   notify:

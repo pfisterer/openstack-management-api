@@ -433,6 +433,7 @@ func RunApplication() {
 				StatusTagPrefix:          config.Reconciler.StatusTagPrefix,
 			}
 			reconcilerCfg.RGW = rgwAdmin
+			reconcilerCfg.RGWTenants = config.RGW.ImplicitTenants
 			rec := reconciler.New(treeSvc.ProviderSync(osclient.Provider), osClient, reconcilerCfg, config.ProjectDefinitions, roleProvider, logger)
 			rec.UseCatalog(resourceCatalog)
 			if config.Reconciler.UsageEnabled {
@@ -711,7 +712,7 @@ func objectStorageConfig(c RGWConfig, reconcilerEnabled bool, admin rgw.Admin, l
 	if c.PublicEndpoint == "" {
 		return nil
 	}
-	out := &webserver.ObjectStorageConfig{Endpoint: c.PublicEndpoint, Region: c.Region, Admin: admin}
+	out := &webserver.ObjectStorageConfig{Endpoint: c.PublicEndpoint, Region: c.Region, Admin: admin, Tenants: c.ImplicitTenants}
 	if reconcilerEnabled {
 		out.Keys = s3Keys{live: live}
 	}

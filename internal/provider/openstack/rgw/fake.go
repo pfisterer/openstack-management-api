@@ -2,6 +2,7 @@ package rgw
 
 import (
 	"context"
+	"errors"
 	"sync"
 )
 
@@ -30,9 +31,13 @@ type Fake struct {
 	Users       map[string]*FakeUser
 	QuotaCalls  []QuotaCall
 	CreateCalls []CreateCall
+	DeleteCalls []string
 	Err         error
 	CreateErr   error
 }
+
+// errFakeHasBuckets is the Fake's refusal to delete a user owning buckets, as RGW refuses it.
+var errFakeHasBuckets = errors.New("rgw fake: user owns buckets")
 
 // NewFake is an empty Fake.
 func NewFake() *Fake { return &Fake{Users: map[string]*FakeUser{}} }
@@ -93,5 +98,19 @@ func (f *Fake) CreateUser(_ context.Context, uid, displayName string) error {
 	if _, ok := f.Users[uid]; !ok {
 		f.Users[uid] = &FakeUser{QuotaBytes: -1}
 	}
+	return nil
+}
+
+func (f *Fake) DeleteUser(_ context.Context, uid string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.DeleteCalls = append(f.DeleteCalls, uid)
+	if f.Err != nil {
+		return f.Err
+	}
+	if u, ok := f.Users[uid]; ok && len(u.Buckets) > 0 {
+		return errFakeHasBuckets
+	}
+	delete(f.Users, uid)
 	return nil
 }

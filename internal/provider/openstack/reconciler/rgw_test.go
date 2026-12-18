@@ -310,3 +310,75 @@ func TestSyncRGW_EachCallHasATimeout(t *testing.T) {
 		t.Fatal("a hanging RGW blocked the pass")
 	}
 }
+
+// With implicit tenants (RGWTenants) a project's user is <id>$<id>, as RGW names it at the first access (tested on the HA test cluster 18.12.2026); one the RGW does not know yet is created with its quota.
+func TestSyncRGW_TenantsCreateTheTenantsUser(t *testing.T) {
+	f := rgw.NewFake()
+	r := rgwReconciler(f, objectGB)
+	r.cfg.RGWTenants = true
+	got := r.syncRGW(context.Background(), &rgwPass{}, rgwLeaf(common.ProjectQuota{"object-gb": 5}, nil), "p")
+	if len(got.Errs) != 0 || len(f.CreateCalls) != 1 || f.CreateCalls[0].UID != "p$p" || f.Users["p$p"] == nil || f.Users["p$p"].QuotaBytes != 5*gib {
+		t.Fatalf("got %+v, creates %+v, users %+v", got, f.CreateCalls, f.Users)
+	}
+}
+
+func TestSyncRGW_TenantsUseAnExistingTenantsUser(t *testing.T) {
+	f := rgw.NewFake()
+	f.Users["p$p"] = &rgw.FakeUser{Usage: rgw.Usage{Bytes: 2 * gib}}
+	r := rgwReconciler(f, objectGB)
+	r.cfg.RGWTenants = true
+	got := r.syncRGW(context.Background(), &rgwPass{}, rgwLeaf(common.ProjectQuota{"object-gb": 5}, nil), "p")
+	if got.InUse["object-gb"] != 2 || len(f.CreateCalls) != 0 || len(f.DeleteCalls) != 0 || f.Users["p$p"].QuotaBytes != 5*gib {
+		t.Fatalf("got %+v, creates %+v, deletes %+v", got, f.CreateCalls, f.DeleteCalls)
+	}
+}
+
+// A project that stored before the switch keeps its user without a tenant: RGW still logs it in there, and its buckets are there.
+func TestSyncRGW_TenantsKeepAUserWithBuckets(t *testing.T) {
+	f := rgw.NewFake()
+	f.Users["p"] = &rgw.FakeUser{Usage: rgw.Usage{Bytes: gib}, Buckets: []rgw.Bucket{{Name: "daten"}}}
+	r := rgwReconciler(f, objectGB)
+	r.cfg.RGWTenants = true
+	got := r.syncRGW(context.Background(), &rgwPass{}, rgwLeaf(common.ProjectQuota{"object-gb": 5}, nil), "p")
+	if got.InUse["object-gb"] != 1 || len(f.CreateCalls) != 0 || len(f.DeleteCalls) != 0 || f.Users["p"].QuotaBytes != 5*gib || f.Users["p$p"] != nil {
+		t.Fatalf("got %+v, creates %+v, deletes %+v, users %+v", got, f.CreateCalls, f.DeleteCalls, f.Users)
+	}
+}
+
+// The users without a tenant the reconciler created before the switch own nothing: they go, and the project gets the tenant's user, so its people get their own namespace.
+func TestSyncRGW_TenantsMoveAnEmptyUser(t *testing.T) {
+	f := rgw.NewFake()
+	f.Users["p"] = &rgw.FakeUser{QuotaBytes: 5 * gib}
+	r := rgwReconciler(f, objectGB)
+	r.cfg.RGWTenants = true
+	got := r.syncRGW(context.Background(), &rgwPass{}, rgwLeaf(common.ProjectQuota{"object-gb": 5}, nil), "p")
+	if len(got.Errs) != 0 || f.Users["p"] != nil || f.Users["p$p"] == nil || f.Users["p$p"].QuotaBytes != 5*gib {
+		t.Fatalf("got %+v, users %+v", got, f.Users)
+	}
+	if len(f.DeleteCalls) != 1 || f.DeleteCalls[0] != "p" {
+		t.Fatalf("deletes %+v", f.DeleteCalls)
+	}
+}
+
+// Without tenants nothing is looked up, deleted or created under another name: the user is the bare project ID, as before.
+func TestSyncRGW_WithoutTenantsTheBareID(t *testing.T) {
+	f := rgw.NewFake()
+	f.Users["p"] = &rgw.FakeUser{}
+	r := rgwReconciler(f, objectGB)
+	r.syncRGW(context.Background(), &rgwPass{}, rgwLeaf(common.ProjectQuota{"object-gb": 5}, nil), "p")
+	if len(f.DeleteCalls) != 0 || len(f.CreateCalls) != 0 || f.Users["p"].QuotaBytes != 5*gib {
+		t.Fatalf("deletes %+v, creates %+v", f.DeleteCalls, f.CreateCalls)
+	}
+}
+
+// A failure while finding the user is a sync error of every object storage resource and keeps the stored usage.
+func TestSyncRGW_TenantsLookupFailureIsASyncError(t *testing.T) {
+	f := rgw.NewFake()
+	f.Err = errors.New("rgw: status 403 AccessDenied")
+	r := rgwReconciler(f, objectGB)
+	r.cfg.RGWTenants = true
+	got := r.syncRGW(context.Background(), &rgwPass{}, rgwLeaf(common.ProjectQuota{"object-gb": 5}, common.ProjectQuota{"object-gb": 3}), "p")
+	if _, ok := got.Errs["object-gb"]; !ok || got.InUse["object-gb"] != 3 || len(f.DeleteCalls) != 0 {
+		t.Fatalf("got %+v, deletes %+v", got, f.DeleteCalls)
+	}
+}

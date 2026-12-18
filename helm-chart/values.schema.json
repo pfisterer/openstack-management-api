@@ -95,7 +95,8 @@
             "adminEndpoint": { "type": "string" },
             "adminAccessKey": { "type": "string" },
             "adminSecretKey": { "type": "string" },
-            "region": { "type": "string" }
+            "region": { "type": "string" },
+            "implicitTenants": { "type": "boolean" }
           },
           "additionalProperties": false
         },

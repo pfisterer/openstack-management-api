@@ -201,3 +201,29 @@ func TestCreateAppCredential_ExpiryIsSentAsUTC(t *testing.T) {
 		t.Errorf("expires_at = %v, want the UTC wall time 2030-05-06T07:08:09", body["expires_at"])
 	}
 }
+
+// Keystone refuses a domain-scoped admin token the application credentials of a user in another domain (403 identity:list_application_credentials on staging, the twin in "default", the token in "dhbw-managed"); a project-scoped token may. So list and delete go through the project-scoped identity client, and the domain-scoped one is never asked.
+func TestAppCredentials_UseTheProjectScopedIdentity(t *testing.T) {
+	s := newAppCredStub(t)
+	var asked []string
+	var mu sync.Mutex
+	domain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(domain.Close)
+	c := s.client()
+	c.projectScoped.Store(&projectScopedServices{identity: c.Identity})
+	c.Identity = &gophercloud.ServiceClient{Endpoint: domain.URL + "/v3/", ProviderClient: &gophercloud.ProviderClient{}}
+	if list, err := c.ListAppCredentials("tw1"); err != nil || len(list) != 2 {
+		t.Fatalf("list: %v %v", list, err)
+	}
+	if err := c.DeleteAppCredential("tw1", "ac1"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if len(asked) != 0 {
+		t.Errorf("domain-scoped client asked: %v", asked)
+	}
+}

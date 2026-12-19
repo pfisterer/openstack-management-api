@@ -110,9 +110,7 @@ func (c *OpenStackClient) blockSvc() *gophercloud.ServiceClient {
 	return c.Block
 }
 
-// userLookupSvc is the client for finding users by name in another domain —
-// the project-scoped one where there is one, since Keystone narrows a
-// domain-scoped token's user listing to that domain.
+// userLookupSvc is the identity client for users outside the service's own domain: finding them by name, listing them, and their application credentials. It is the project-scoped one where there is one, since Keystone narrows a domain-scoped token's user listing to that domain and refuses it the application credentials of another domain's users (403).
 func (c *OpenStackClient) userLookupSvc() *gophercloud.ServiceClient {
 	if s := c.projectScoped.Load(); s != nil && s.identity != nil {
 		return s.identity

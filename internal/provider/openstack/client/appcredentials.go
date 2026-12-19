@@ -113,10 +113,10 @@ func appCredentialFrom(a applicationcredentials.ApplicationCredential) AppCreden
 	return out
 }
 
-// ListAppCredentials lists the application credentials of the user, without secrets.
+// ListAppCredentials lists the application credentials of the user, without secrets. Through the project-scoped identity client: Keystone refuses a domain-scoped admin token the application credentials of a user in another domain, and twins live in their person's.
 func (c *OpenStackClient) ListAppCredentials(userID string) ([]AppCredential, error) {
 	var out []AppCredential
-	err := applicationcredentials.List(c.Identity, userID, nil).EachPage(func(page pagination.Page) (bool, error) {
+	err := applicationcredentials.List(c.userLookupSvc(), userID, nil).EachPage(func(page pagination.Page) (bool, error) {
 		list, err := applicationcredentials.ExtractApplicationCredentials(page)
 		if err != nil {
 			return false, err
@@ -133,9 +133,9 @@ func (c *OpenStackClient) ListAppCredentials(userID string) ([]AppCredential, er
 	return out, nil
 }
 
-// DeleteAppCredential deletes one application credential of the user; IsNotFound recognises one that is gone already.
+// DeleteAppCredential deletes one application credential of the user; IsNotFound recognises one that is gone already. Through the project-scoped identity client, like ListAppCredentials.
 func (c *OpenStackClient) DeleteAppCredential(userID, id string) error {
-	if err := applicationcredentials.Delete(c.Identity, userID, id).ExtractErr(); err != nil {
+	if err := applicationcredentials.Delete(c.userLookupSvc(), userID, id).ExtractErr(); err != nil {
 		return fmt.Errorf("delete application credential %s of %s: %w", id, userID, err)
 	}
 	return nil

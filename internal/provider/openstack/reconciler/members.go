@@ -326,6 +326,8 @@ func (r *Reconciler) syncGroupMembers(ctx context.Context, groupToken, groupName
 			continue
 		}
 		if err := r.members.AddUserToGroup(groupID, id); err != nil {
+			// A member who should be in the group and is not holds no role through it this pass; their twin would follow and lose its credentials for good, so the pass must not prune.
+			resolved = false
 			r.log.Warnw("Failed to add user to group",
 				"group", groupName, "user_id", id, "error", err)
 		} else {

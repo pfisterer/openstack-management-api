@@ -15,6 +15,7 @@ import (
 type fakeMembers struct {
 	lookupErr map[string]error
 	listErr   error
+	addErr    error
 	current   []string
 	added     []string
 	removed   []string
@@ -28,6 +29,9 @@ func (f *fakeMembers) FindOrCreateUser(email string) (*users.User, error) {
 }
 func (f *fakeMembers) ListGroupUsers(string) ([]string, error) { return f.current, f.listErr }
 func (f *fakeMembers) AddUserToGroup(_, userID string) error {
+	if f.addErr != nil {
+		return f.addErr
+	}
 	f.added = append(f.added, userID)
 	return nil
 }
@@ -98,5 +102,13 @@ func TestMembershipCertain_UnresolvedGroupBlocksPruning(t *testing.T) {
 	}
 	if r.membershipCertain(leaf, known, map[string]struct{}{"group:a": {}}) {
 		t.Error("unresolved group: uncertain")
+	}
+}
+
+func TestSyncGroupMembers_AddErrorIsUnresolved(t *testing.T) {
+	r := memberReconciler(&fakeMembers{addErr: errors.New("keystone down")})
+	_, known, resolved := r.syncGroupMembers(context.Background(), "group:g", "managed-g", "gid", &Counters{})
+	if !known || resolved {
+		t.Errorf("known %v, resolved %v, want known and unresolved", known, resolved)
 	}
 }

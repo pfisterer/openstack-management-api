@@ -37,7 +37,7 @@ type twinSession struct {
 	identity *gophercloud.ServiceClient
 }
 
-// providerHTTPTimeout bounds every request of the sign-ins built by newProviderClient (twin sessions, the project-scoped sign-in and the first login), so that a hanging Keystone cannot block the caller, in particular not while it holds scopeMu.
+// providerHTTPTimeout bounds every request made through a provider client built by newProviderClient: the sign-ins (twin sessions, the project-scoped sign-in and the first login) and every service client derived from them, all short control-plane REST calls; so that a hanging Keystone cannot block the caller, in particular not while it holds scopeMu.
 const providerHTTPTimeout = 30 * time.Second
 
 // newProviderClient builds a provider client for the auth URL with the transport every sign-in of this service uses, optionally without TLS verification, and with providerHTTPTimeout.

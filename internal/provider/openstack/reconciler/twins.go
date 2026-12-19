@@ -9,8 +9,11 @@ import (
 type twinClient interface {
 	ListTwins() (map[string]osclient.Twin, error)
 	FindUserInDomain(name, domainID string) (*users.User, error)
-	MirrorTwin(string, osclient.Twin) (osclient.MirrorResult, error)
+	MirrorTwin(*users.User, osclient.Twin) (osclient.MirrorResult, error)
 	DeleteTwin(osclient.Twin) error
+	ListAppCredentials(userID string) ([]osclient.AppCredential, error)
+	DeleteAppCredential(userID, id string) error
+	TwinProjectIDs(userID string) (map[string]bool, error)
 }
 
 // loadTwins reads the robot twins once at the start of a pass, so that syncGroupMembers knows which group members are twins and leaves them to mirrorTwins. Does nothing unless twins are enabled, and never in a dry run. When the list cannot be read, twinsUnknown stays set for the pass: group sync then removes nobody (it could not tell a twin from a stranger) and the twin phase is skipped, so the next pass starts over.
@@ -34,7 +37,7 @@ func (r *Reconciler) loadTwins() {
 	}
 }
 
-// mirrorTwins runs after members and groups are in sync: every twin takes over the groups and member/reader roles of its person, and a twin whose person no longer exists in the twin's domain is deleted together with its application credentials. A failing lookup never deletes (only a clean not-found does), and a failure on one twin is logged and does not stop the others.
+// mirrorTwins runs after members and groups are in sync: every twin takes over the groups and member/reader roles of its person and is enabled exactly when its person is, its application credentials for projects on which it holds no role (deleted project, lost roles) are pruned, and a twin whose person no longer exists in the twin's domain is deleted together with its application credentials. A failing lookup never deletes (only a clean not-found does), and a failure on one twin is logged and does not stop the others. Pruning decides per project only, never per role, and deletes nothing when the mirroring or either listing failed.
 func (r *Reconciler) mirrorTwins(res *Counters) {
 	if r.twinsUnknown || len(r.twinList) == 0 {
 		return
@@ -55,14 +58,43 @@ func (r *Reconciler) mirrorTwins(res *Counters) {
 			res.TwinsDeleted++
 			continue
 		}
-		m, err := r.twins.MirrorTwin(person.ID, twin)
+		m, err := r.twins.MirrorTwin(person, twin)
 		if err != nil {
 			r.log.Warnw("Could not mirror robot twin", "email", twin.Email, "twin_user_id", twin.UserID, "error", err)
 			continue
 		}
 		if m != (osclient.MirrorResult{}) {
-			r.log.Infow("Mirrored robot twin", "email", twin.Email, "groups_added", m.GroupsAdded, "groups_removed", m.GroupsRemoved, "roles_added", m.RolesAdded, "roles_removed", m.RolesRemoved)
+			r.log.Infow("Mirrored robot twin", "email", twin.Email, "groups_added", m.GroupsAdded, "groups_removed", m.GroupsRemoved, "roles_added", m.RolesAdded, "roles_removed", m.RolesRemoved, "enabled_changed", m.EnabledChanged)
 		}
 		res.TwinsMirrored++
+		r.pruneTwinCredentials(twin, res)
+	}
+}
+
+// pruneTwinCredentials deletes the application credentials of the twin whose project the twin holds no role on. Fail safe: when either listing fails nothing is deleted, and a failing delete does not stop the others. Credentials without a project are left alone.
+func (r *Reconciler) pruneTwinCredentials(twin osclient.Twin, res *Counters) {
+	creds, err := r.twins.ListAppCredentials(twin.UserID)
+	if err != nil {
+		r.log.Warnw("Could not list application credentials of robot twin, not pruning", "email", twin.Email, "twin_user_id", twin.UserID, "error", err)
+		return
+	}
+	if len(creds) == 0 {
+		return
+	}
+	projects, err := r.twins.TwinProjectIDs(twin.UserID)
+	if err != nil {
+		r.log.Warnw("Could not list role assignments of robot twin, not pruning", "email", twin.Email, "twin_user_id", twin.UserID, "error", err)
+		return
+	}
+	for _, c := range creds {
+		if c.ProjectID == "" || projects[c.ProjectID] {
+			continue
+		}
+		if err := r.twins.DeleteAppCredential(twin.UserID, c.ID); err != nil && !osclient.IsNotFound(err) {
+			r.log.Warnw("Could not delete application credential of robot twin", "email", twin.Email, "credential_id", c.ID, "project_id", c.ProjectID, "error", err)
+			continue
+		}
+		r.log.Infow("Deleted application credential of robot twin without a role on its project", "email", twin.Email, "credential_id", c.ID, "project_id", c.ProjectID)
+		res.TwinCredentialsPruned++
 	}
 }

@@ -47,7 +47,7 @@ func (f *fakeKS) FindPerson(email string) (*users.User, error) {
 	f.lookedUp = append(f.lookedUp, email)
 	return f.person, nil
 }
-func (f *fakeKS) MirrorTwin(string, osclient.Twin) (osclient.MirrorResult, error) {
+func (f *fakeKS) MirrorTwin(*users.User, osclient.Twin) (osclient.MirrorResult, error) {
 	f.mirrored++
 	return osclient.MirrorResult{}, nil
 }

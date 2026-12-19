@@ -72,7 +72,9 @@ type twinStub struct {
 	managedProj map[string]bool
 	roles       map[string]string // name -> id
 	posts       []map[string]any
-	conflict    bool // the first POST /users answers 409 after creating the user behind the scenes
+	patches     []map[string]any
+	assignQuery []string // raw query of every role assignment listing
+	conflict    bool     // the first POST /users answers 409 after creating the user behind the scenes
 	ops         []string
 	server      *httptest.Server
 }
@@ -132,6 +134,13 @@ func newTwinStub(t *testing.T) *twinStub {
 					w.WriteHeader(http.StatusNoContent)
 					return
 				}
+				if r.Method == http.MethodPatch {
+					var body struct {
+						User map[string]any `json:"user"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					s.patches = append(s.patches, body.User)
+				}
 				write(w, 200, map[string]any{"user": u})
 				return
 			}
@@ -172,9 +181,14 @@ func newTwinStub(t *testing.T) *twinStub {
 	mux.HandleFunc("/role_assignments", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		s.assignQuery = append(s.assignQuery, r.URL.RawQuery)
 		uid := r.URL.Query().Get("user.id")
 		var out []map[string]any
 		for _, a := range s.assigns[uid] {
+			if a[0] == "domain:D" {
+				out = append(out, map[string]any{"role": map[string]any{"id": a[1]}, "user": map[string]any{"id": uid}, "scope": map[string]any{"domain": map[string]any{"id": "D"}}})
+				continue
+			}
 			out = append(out, map[string]any{"role": map[string]any{"id": a[1]}, "user": map[string]any{"id": uid}, "scope": map[string]any{"project": map[string]any{"id": a[0]}}})
 		}
 		write(w, 200, map[string]any{"role_assignments": out})
@@ -282,7 +296,7 @@ func TestMirrorTwin_GroupsOnlyManagedOnes(t *testing.T) {
 	s := newTwinStub(t)
 	s.groupsOf["u-p"] = []map[string]any{group("g-a", "managed-a"), {"id": "g-x", "name": "other-x", "description": "foreign"}}
 	s.groupsOf["u-t"] = []map[string]any{group("g-b", "managed-b"), {"id": "g-y", "name": "other-y", "description": "foreign"}}
-	res, err := s.client().MirrorTwin("u-p", Twin{UserID: "u-t"})
+	res, err := s.client().MirrorTwin(&users.User{ID: "u-p", Enabled: true}, Twin{UserID: "u-t", Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +313,7 @@ func TestMirrorTwin_RolesOnlyMemberReaderOnManagedProjects(t *testing.T) {
 	s := newTwinStub(t)
 	s.managedProj["P"] = true
 	s.assigns["u-p"] = [][2]string{{"P", "r-member"}, {"Q", "r-admin"}, {"P", "r-admin"}}
-	res, err := s.client().MirrorTwin("u-p", Twin{UserID: "u-t"})
+	res, err := s.client().MirrorTwin(&users.User{ID: "u-p", Enabled: true}, Twin{UserID: "u-t", Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +330,7 @@ func TestMirrorTwin_DemotionSwapsTheRole(t *testing.T) {
 	s.managedProj["P"] = true
 	s.assigns["u-p"] = [][2]string{{"P", "r-reader"}}
 	s.assigns["u-t"] = [][2]string{{"P", "r-member"}, {"Q", "r-admin"}}
-	res, err := s.client().MirrorTwin("u-p", Twin{UserID: "u-t"})
+	res, err := s.client().MirrorTwin(&users.User{ID: "u-p", Enabled: true}, Twin{UserID: "u-t", Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +350,7 @@ func TestMirrorTwin_StableWhenInSync(t *testing.T) {
 	s.groupsOf["u-t"] = []map[string]any{group("g-a", "managed-a")}
 	s.assigns["u-p"] = [][2]string{{"P", "r-member"}}
 	s.assigns["u-t"] = [][2]string{{"P", "r-member"}}
-	res, err := s.client().MirrorTwin("u-p", Twin{UserID: "u-t"})
+	res, err := s.client().MirrorTwin(&users.User{ID: "u-p", Enabled: true}, Twin{UserID: "u-t", Enabled: true})
 	if err != nil || len(s.ops) != 0 || res != (MirrorResult{}) {
 		t.Fatalf("ops = %v, res = %+v, err = %v", s.ops, res, err)
 	}
@@ -471,5 +485,54 @@ func TestFindPerson_WithoutFederationAnyDomain(t *testing.T) {
 	c.SetFederationConfig(false, "", "", "")
 	if p, err := c.FindPerson("a@b.de"); err != nil || p == nil || p.ID != "u-p" {
 		t.Fatalf("person = %+v, err = %v, want u-p", p, err)
+	}
+}
+
+func TestMirrorTwin_DisablesTheTwinOfADisabledPerson(t *testing.T) {
+	s := newTwinStub(t)
+	s.users = []map[string]any{{"id": "u-t", "name": "a@b.de:robot", "enabled": true}}
+	res, err := s.client().MirrorTwin(&users.User{ID: "u-p", Enabled: false}, Twin{UserID: "u-t", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.EnabledChanged {
+		t.Errorf("res = %+v", res)
+	}
+	if len(s.patches) != 1 || s.patches[0]["enabled"] != false {
+		t.Errorf("patches = %v", s.patches)
+	}
+}
+
+func TestMirrorTwin_EnablesTheTwinOfAnEnabledPerson(t *testing.T) {
+	s := newTwinStub(t)
+	s.users = []map[string]any{{"id": "u-t", "name": "a@b.de:robot", "enabled": false}}
+	res, err := s.client().MirrorTwin(&users.User{ID: "u-p", Enabled: true}, Twin{UserID: "u-t", Enabled: false})
+	if err != nil || !res.EnabledChanged || len(s.patches) != 1 || s.patches[0]["enabled"] != true {
+		t.Fatalf("res = %+v, err = %v, patches = %v", res, err, s.patches)
+	}
+}
+
+func TestMirrorTwin_NoPatchWhenEnabledEqual(t *testing.T) {
+	for _, en := range []bool{true, false} {
+		s := newTwinStub(t)
+		res, err := s.client().MirrorTwin(&users.User{ID: "u-p", Enabled: en}, Twin{UserID: "u-t", Enabled: en})
+		if err != nil || res.EnabledChanged || len(s.patches) != 0 {
+			t.Errorf("enabled=%v: res = %+v, err = %v, patches = %v", en, res, err, s.patches)
+		}
+	}
+}
+
+func TestTwinProjectIDs(t *testing.T) {
+	s := newTwinStub(t)
+	s.assigns["u-t"] = [][2]string{{"P", "r-member"}, {"P", "r-reader"}, {"Q", "r-admin"}, {"domain:D", "r-admin"}}
+	got, err := s.client().TwinProjectIDs("u-t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !got["P"] || !got["Q"] {
+		t.Errorf("got %v", got)
+	}
+	if len(s.assignQuery) != 1 || !strings.Contains(s.assignQuery[0], "user.id=u-t") || !strings.Contains(s.assignQuery[0], "effective") {
+		t.Errorf("query = %v", s.assignQuery)
 	}
 }

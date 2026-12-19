@@ -29,11 +29,13 @@ var twinRoles = []string{"member", "reader"}
 // Twin is the robot twin of one person: a local Keystone user in the person's domain whose group memberships and member/reader roles mirror the person's.
 type Twin struct {
 	UserID, Email, DomainID string
+	Enabled                 bool
 }
 
 // MirrorResult counts what MirrorTwin changed.
 type MirrorResult struct {
 	GroupsAdded, GroupsRemoved, RolesAdded, RolesRemoved int
+	EnabledChanged                                       bool
 }
 
 // TwinName is the Keystone name of the twin of the person with this e-mail address.
@@ -59,7 +61,7 @@ func IsTwin(u *users.User) bool {
 
 func newTwin(u *users.User) Twin {
 	of, _ := u.Extra[twinOfKey].(string)
-	return Twin{UserID: u.ID, Email: strings.ToLower(of), DomainID: u.DomainID}
+	return Twin{UserID: u.ID, Email: strings.ToLower(of), DomainID: u.DomainID, Enabled: u.Enabled}
 }
 
 // ListTwins returns all robot twins by the lower-case e-mail address of their person. It lists through foreignUserSvc, the project-scoped identity client: twins live in their person's domain, and a domain-scoped token would list only the service's own.
@@ -146,9 +148,18 @@ func (c *OpenStackClient) DeleteTwin(twin Twin) error {
 	return nil
 }
 
-// MirrorTwin makes the twin hold what its person holds, within the twin's limits: it is in the same managed groups, and has the same member and reader roles directly on the same managed projects. Anything else the person has (groups of others, other roles, projects this service does not manage) is not copied, and anything of that kind the twin has is left alone. Roles the person holds through a group reach the twin through the group.
-func (c *OpenStackClient) MirrorTwin(personUserID string, twin Twin) (MirrorResult, error) {
+// MirrorTwin makes the twin hold what its person holds, within the twin's limits: it is in the same managed groups, and has the same member and reader roles directly on the same managed projects. Anything else the person has (groups of others, other roles, projects this service does not manage) is not copied, and anything of that kind the twin has is left alone. Roles the person holds through a group reach the twin through the group. The twin is also enabled exactly when its person is, so a disabled person's credentials stop working.
+func (c *OpenStackClient) MirrorTwin(person *users.User, twin Twin) (MirrorResult, error) {
 	var res MirrorResult
+	personUserID := person.ID
+
+	if twin.Enabled != person.Enabled {
+		enabled := person.Enabled
+		if _, err := users.Update(c.Identity, twin.UserID, users.UpdateOpts{Enabled: &enabled}).Extract(); err != nil {
+			return res, fmt.Errorf("set enabled=%t on twin %s: %w", enabled, twin.UserID, err)
+		}
+		res.EnabledChanged = true
+	}
 
 	want, err := c.managedGroupIDs(personUserID)
 	if err != nil {
@@ -255,6 +266,29 @@ func (c *OpenStackClient) directTwinRoles(userID string, managed, roleIDs map[st
 		}
 		if managed[a.Scope.Project.ID] && roleIDs[a.Role.ID] {
 			out[[2]string{a.Scope.Project.ID, a.Role.ID}] = true
+		}
+	}
+}
+
+// TwinProjectIDs returns the projects on which the user holds at least one effective role assignment, any role: group memberships and implied roles count, domain-scoped assignments do not.
+func (c *OpenStackClient) TwinProjectIDs(userID string) (map[string]bool, error) {
+	iter := NewPagerIterator(
+		func() pagination.Pager {
+			return roles.ListAssignments(c.Identity, roles.ListAssignmentsOpts{UserID: userID, Effective: gophercloud.Enabled})
+		},
+		roles.ExtractRoleAssignments,
+	)
+	out := map[string]bool{}
+	for {
+		a, err := iter.Next()
+		if err != nil {
+			return nil, fmt.Errorf("list effective role assignments of user %s: %w", userID, err)
+		}
+		if a == nil {
+			return out, nil
+		}
+		if id := a.Scope.Project.ID; id != "" {
+			out[id] = true
 		}
 	}
 }

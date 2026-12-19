@@ -30,7 +30,7 @@ type Keystone interface {
 	EnsureTwin(person *users.User, email, password string) (osclient.Twin, error)
 	SetTwinPassword(userID, password string) error
 	FindPerson(email string) (*users.User, error)
-	MirrorTwin(personUserID string, twin osclient.Twin) (osclient.MirrorResult, error)
+	MirrorTwin(person *users.User, twin osclient.Twin) (osclient.MirrorResult, error)
 	OpenTwinSession(twin osclient.Twin, password, projectID string) (osclient.TwinSession, error)
 	ListTwins() (map[string]osclient.Twin, error)
 	ListAppCredentials(userID string) ([]osclient.AppCredential, error)
@@ -110,7 +110,7 @@ func (s *Service) Issue(email string, projects []Project, name string, ttl *time
 	if err != nil {
 		return nil, "", fmt.Errorf("ensure twin: %w", err)
 	}
-	if _, err := s.KS.MirrorTwin(person.ID, twin); err != nil {
+	if _, err := s.KS.MirrorTwin(person, twin); err != nil {
 		return nil, "", fmt.Errorf("mirror twin: %w", err)
 	}
 	var issued []Issued

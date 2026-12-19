@@ -172,6 +172,8 @@ type Counters struct {
 	// TwinsMirrored counts the robot twins brought in line with their person, TwinsDeleted those removed because the person is gone.
 	TwinsMirrored int `json:"twins_mirrored"`
 	TwinsDeleted  int `json:"twins_deleted"`
+	// TwinCredentialsPruned counts application credentials of robot twins deleted because the twin holds no role on their project any more.
+	TwinCredentialsPruned int `json:"twin_credentials_pruned"`
 	// PurgesPending counts projects still being emptied after this pass (scheduleFollowUp); not part of the status.
 	PurgesPending int `json:"-"`
 }

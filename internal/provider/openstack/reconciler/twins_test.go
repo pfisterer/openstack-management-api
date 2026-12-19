@@ -3,6 +3,7 @@ package reconciler
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gophercloud/gophercloud/openstack/identity/v3/users"
@@ -19,6 +20,11 @@ type fakeTwins struct {
 	mirrorErr map[string]error
 	calls     []string
 	mirrorRes osclient.MirrorResult
+	creds     map[string][]osclient.AppCredential // twin user id -> credentials
+	projects  map[string]map[string]bool          // twin user id -> projects with a role
+	credsErr  map[string]error                    // twin user id
+	projErr   map[string]error                    // twin user id
+	delErr    map[string]error                    // credential id
 }
 
 func (f *fakeTwins) ListTwins() (map[string]osclient.Twin, error) {
@@ -47,8 +53,23 @@ func (f *fakeTwins) FindUserInDomain(name, domainID string) (*users.User, error)
 	return f.findByName(name)
 }
 
-func (f *fakeTwins) MirrorTwin(personID string, t osclient.Twin) (osclient.MirrorResult, error) {
-	f.calls = append(f.calls, "mirror:"+personID+"->"+t.UserID)
+func (f *fakeTwins) ListAppCredentials(userID string) ([]osclient.AppCredential, error) {
+	f.calls = append(f.calls, "listcreds:"+userID)
+	return f.creds[userID], f.credsErr[userID]
+}
+
+func (f *fakeTwins) DeleteAppCredential(userID, id string) error {
+	f.calls = append(f.calls, "delcred:"+userID+":"+id)
+	return f.delErr[id]
+}
+
+func (f *fakeTwins) TwinProjectIDs(userID string) (map[string]bool, error) {
+	f.calls = append(f.calls, "projects:"+userID)
+	return f.projects[userID], f.projErr[userID]
+}
+
+func (f *fakeTwins) MirrorTwin(person *users.User, t osclient.Twin) (osclient.MirrorResult, error) {
+	f.calls = append(f.calls, "mirror:"+person.ID+"->"+t.UserID)
 	if err := f.mirrorErr[t.Email]; err != nil {
 		return osclient.MirrorResult{}, err
 	}
@@ -83,7 +104,7 @@ func TestTwinsAreMirroredOncePerPerson(t *testing.T) {
 	r.loadTwins()
 	r.mirrorTwins(&res)
 	slices.Sort(f.calls)
-	want := []string{"list", "mirror:pa->ta", "mirror:pb->tb"}
+	want := []string{"list", "listcreds:ta", "listcreds:tb", "mirror:pa->ta", "mirror:pb->tb"}
 	if !slices.Equal(f.calls, want) {
 		t.Errorf("calls %v, want %v", f.calls, want)
 	}
@@ -245,5 +266,111 @@ func TestGroupSyncRemovesStrangersWithTwinsOff(t *testing.T) {
 	r.removeStaleGroupMembers(rm, "g1", "managed-x", set("pa", "stranger"), set("pa"))
 	if !slices.Equal(rm.removed, []string{"stranger"}) {
 		t.Errorf("removed %v", rm.removed)
+	}
+}
+
+func credsFor(ids ...string) []osclient.AppCredential {
+	var out []osclient.AppCredential
+	for _, id := range ids {
+		out = append(out, osclient.AppCredential{ID: "c-" + id, ProjectID: id})
+	}
+	return out
+}
+
+func deletedCreds(f *fakeTwins) []string {
+	var out []string
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, "delcred:") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func runTwinPhase(f *fakeTwins) Counters {
+	r := twinReconciler(Config{Twins: true}, f)
+	var res Counters
+	r.loadTwins()
+	r.mirrorTwins(&res)
+	return res
+}
+
+func TestCredentialOfAProjectWithoutRolePruned(t *testing.T) {
+	f := twoTwins()
+	delete(f.twins, "b@x.de")
+	f.creds = map[string][]osclient.AppCredential{"ta": append(credsFor("A", "B"), osclient.AppCredential{ID: "c-none"})}
+	f.projects = map[string]map[string]bool{"ta": {"A": true}}
+	res := runTwinPhase(f)
+	if got := deletedCreds(f); !slices.Equal(got, []string{"delcred:ta:c-B"}) {
+		t.Errorf("deleted %v", got)
+	}
+	if res.TwinCredentialsPruned != 1 {
+		t.Errorf("counters %+v", res)
+	}
+}
+
+func TestNoPruneWhenAssignmentListingFails(t *testing.T) {
+	f := twoTwins()
+	f.creds = map[string][]osclient.AppCredential{"ta": credsFor("B")}
+	f.projErr = map[string]error{"ta": errors.New("boom")}
+	res := runTwinPhase(f)
+	if got := deletedCreds(f); len(got) != 0 || res.TwinCredentialsPruned != 0 || res.TwinsMirrored != 2 {
+		t.Errorf("deleted %v, counters %+v", got, res)
+	}
+}
+
+func TestNoPruneWhenCredentialListingFailsOthersStillProcessed(t *testing.T) {
+	f := twoTwins()
+	f.credsErr = map[string]error{"ta": errors.New("boom")}
+	f.creds = map[string][]osclient.AppCredential{"tb": credsFor("B")}
+	f.projects = map[string]map[string]bool{"ta": {}, "tb": {}}
+	res := runTwinPhase(f)
+	if got := deletedCreds(f); !slices.Equal(got, []string{"delcred:tb:c-B"}) {
+		t.Errorf("deleted %v", got)
+	}
+	if res.TwinCredentialsPruned != 1 || res.TwinsMirrored != 2 {
+		t.Errorf("counters %+v", res)
+	}
+}
+
+func TestNoPruneWhenMirrorFails(t *testing.T) {
+	f := twoTwins()
+	f.mirrorErr = map[string]error{"a@x.de": errors.New("boom")}
+	f.creds = map[string][]osclient.AppCredential{"ta": credsFor("B")}
+	f.projects = map[string]map[string]bool{"ta": {}}
+	runTwinPhase(f)
+	for _, c := range f.calls {
+		if strings.HasSuffix(c, ":ta") || strings.Contains(c, ":ta:") {
+			if strings.HasPrefix(c, "listcreds") || strings.HasPrefix(c, "projects") || strings.HasPrefix(c, "delcred") {
+				t.Errorf("unexpected call %q", c)
+			}
+		}
+	}
+}
+
+func TestFailingCredentialDeleteDoesNotStopTheOthers(t *testing.T) {
+	f := twoTwins()
+	delete(f.twins, "b@x.de")
+	f.creds = map[string][]osclient.AppCredential{"ta": credsFor("B", "C")}
+	f.projects = map[string]map[string]bool{"ta": {}}
+	f.delErr = map[string]error{"c-B": errors.New("boom")}
+	res := runTwinPhase(f)
+	if got := deletedCreds(f); len(got) != 2 {
+		t.Errorf("deleted %v", got)
+	}
+	if res.TwinCredentialsPruned != 1 {
+		t.Errorf("counters %+v", res)
+	}
+}
+
+func TestNoPruneCallsForVanishedPerson(t *testing.T) {
+	f := twoTwins()
+	delete(f.persons, "b@x.de")
+	f.creds = map[string][]osclient.AppCredential{"tb": credsFor("B")}
+	runTwinPhase(f)
+	for _, c := range f.calls {
+		if c == "listcreds:tb" || c == "projects:tb" || strings.HasPrefix(c, "delcred:tb") {
+			t.Errorf("unexpected call %q", c)
+		}
 	}
 }

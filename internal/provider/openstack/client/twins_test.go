@@ -1,0 +1,370 @@
+package osclient
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/gophercloud/gophercloud"
+	"github.com/gophercloud/gophercloud/openstack/identity/v3/users"
+	"go.uber.org/zap"
+)
+
+func TestTwinName(t *testing.T) {
+	if got := TwinName(" Dennis.P@DHBW.de "); got != "dennis.p@dhbw.de:robot" {
+		t.Errorf("TwinName = %q", got)
+	}
+}
+
+func TestTwinName_SortsDirectlyBehindThePerson(t *testing.T) {
+	names := []string{"dennis.p@dhbw.de", "dennis.p2@dhbw.de", TwinName("dennis.p@dhbw.de"), "dennis.pa@dhbw.de"}
+	sort.Strings(names)
+	i := sort.SearchStrings(names, "dennis.p@dhbw.de")
+	if names[i] != "dennis.p@dhbw.de" || names[i+1] != "dennis.p@dhbw.de:robot" {
+		t.Errorf("sorted = %v, want the twin right behind the person", names)
+	}
+}
+
+func TestIsTwin(t *testing.T) {
+	cases := []struct {
+		name string
+		u    users.User
+		want bool
+	}{
+		{"twin", users.User{Name: "a@b:robot", Extra: map[string]any{"twin_of": "a@b"}}, true},
+		{"no twin_of", users.User{Name: "x:robot"}, false},
+		{"empty twin_of", users.User{Name: "x:robot", Extra: map[string]any{"twin_of": ""}}, false},
+		{"person with twin_of", users.User{Name: "x@y", Extra: map[string]any{"twin_of": "x@y"}}, false},
+	}
+	for _, c := range cases {
+		if got := IsTwin(&c.u); got != c.want {
+			t.Errorf("%s: IsTwin = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestTwinPassword(t *testing.T) {
+	a := TwinPassword([]byte("k1"), "A@b.de")
+	if len(a) != 64 {
+		t.Fatalf("length = %d, want 64", len(a))
+	}
+	if a != TwinPassword([]byte("k1"), " a@B.de ") {
+		t.Error("not deterministic over case and spaces")
+	}
+	if a == TwinPassword([]byte("k2"), "a@b.de") {
+		t.Error("another key must give another password")
+	}
+	if a == TwinPassword([]byte("k1"), "c@b.de") {
+		t.Error("another person must give another password")
+	}
+}
+
+// twinStub is a small in-memory Keystone: users, groups per user, direct project roles per user, managed projects.
+type twinStub struct {
+	mu          sync.Mutex
+	users       []map[string]any
+	groupsOf    map[string][]map[string]any // user id -> groups
+	assigns     map[string][][2]string      // user id -> {project, role}
+	managedProj map[string]bool
+	roles       map[string]string // name -> id
+	posts       []map[string]any
+	conflict    bool // the first POST /users answers 409 after creating the user behind the scenes
+	ops         []string
+	server      *httptest.Server
+}
+
+func newTwinStub(t *testing.T) *twinStub {
+	t.Helper()
+	s := &twinStub{groupsOf: map[string][]map[string]any{}, assigns: map[string][][2]string{}, managedProj: map[string]bool{}, roles: map[string]string{"member": "r-member", "reader": "r-reader", "admin": "r-admin"}}
+	mux := http.NewServeMux()
+	write := func(w http.ResponseWriter, code int, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	mux.HandleFunc("/users", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if r.Method == http.MethodPost {
+			var body struct {
+				User map[string]any `json:"user"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			s.posts = append(s.posts, body.User)
+			body.User["id"] = "u-new"
+			s.users = append(s.users, body.User)
+			if s.conflict {
+				s.conflict = false
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			write(w, 201, map[string]any{"user": body.User})
+			return
+		}
+		var out []map[string]any
+		for _, u := range s.users {
+			if n := r.URL.Query().Get("name"); n != "" && u["name"] != n {
+				continue
+			}
+			if d := r.URL.Query().Get("domain_id"); d != "" && u["domain_id"] != d {
+				continue
+			}
+			out = append(out, u)
+		}
+		write(w, 200, map[string]any{"users": out})
+	})
+	mux.HandleFunc("/users/", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/users/"), "/")
+		if len(parts) == 2 && parts[1] == "groups" {
+			write(w, 200, map[string]any{"groups": s.groupsOf[parts[0]]})
+			return
+		}
+		for _, u := range s.users {
+			if u["id"] == parts[0] {
+				if r.Method == http.MethodDelete {
+					s.ops = append(s.ops, "deleteuser "+parts[0])
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				write(w, 200, map[string]any{"user": u})
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	mux.HandleFunc("/groups/", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/groups/"), "/")
+		verb := map[string]string{http.MethodPut: "addgroup", http.MethodDelete: "delgroup"}[r.Method]
+		s.ops = append(s.ops, verb+" "+parts[0]+" "+parts[2])
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/projects", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		var out []map[string]any
+		for id := range s.managedProj {
+			out = append(out, map[string]any{"id": id, "name": id, "tags": []string{"managed"}})
+		}
+		write(w, 200, map[string]any{"projects": out})
+	})
+	mux.HandleFunc("/projects/", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/projects/"), "/")
+		verb := map[string]string{http.MethodPut: "addrole", http.MethodDelete: "delrole"}[r.Method]
+		s.ops = append(s.ops, verb+" "+parts[0]+" "+parts[2]+" "+parts[4])
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/roles", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		name := r.URL.Query().Get("name")
+		write(w, 200, map[string]any{"roles": []map[string]any{{"id": s.roles[name], "name": name}}})
+	})
+	mux.HandleFunc("/role_assignments", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		uid := r.URL.Query().Get("user.id")
+		var out []map[string]any
+		for _, a := range s.assigns[uid] {
+			out = append(out, map[string]any{"role": map[string]any{"id": a[1]}, "user": map[string]any{"id": uid}, "scope": map[string]any{"project": map[string]any{"id": a[0]}}})
+		}
+		write(w, 200, map[string]any{"role_assignments": out})
+	})
+	s.server = httptest.NewServer(mux)
+	t.Cleanup(s.server.Close)
+	return s
+}
+
+func (s *twinStub) client() *OpenStackClient {
+	log := zap.NewNop()
+	c := &OpenStackClient{
+		Identity:          &gophercloud.ServiceClient{Endpoint: s.server.URL + "/", ProviderClient: &gophercloud.ProviderClient{}},
+		logger:            log,
+		log:               log.Sugar(),
+		managedProjectTag: "managed",
+	}
+	c.SetManagedGroupPrefix("managed-")
+	return c
+}
+
+func group(id, name string) map[string]any {
+	return map[string]any{"id": id, "name": name, "description": ManagedGroupDescription}
+}
+
+func TestEnsureTwin_CreatesInThePersonsDomain(t *testing.T) {
+	s := newTwinStub(t)
+	person := &users.User{ID: "u-p", Name: "dennis.p@dhbw.de", DomainID: "dom-1"}
+	tw, err := s.client().EnsureTwin(person, "Dennis.P@dhbw.de", "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.posts) != 1 {
+		t.Fatalf("posts = %d, want 1", len(s.posts))
+	}
+	p := s.posts[0]
+	if p["name"] != "dennis.p@dhbw.de:robot" || p["domain_id"] != "dom-1" || p["description"] != TwinDescription || p["twin_of"] != "dennis.p@dhbw.de" || p["enabled"] != true || p["password"] != "pw" {
+		t.Errorf("body = %v", p)
+	}
+	opts, _ := p["options"].(map[string]any)
+	for _, k := range []string{"ignore_change_password_upon_first_use", "ignore_password_expiry", "ignore_lockout_failure_attempts"} {
+		if opts[k] != true {
+			t.Errorf("option %s = %v, want true", k, opts[k])
+		}
+	}
+	if tw.UserID != "u-new" || tw.Email != "dennis.p@dhbw.de" || tw.DomainID != "dom-1" {
+		t.Errorf("twin = %+v", tw)
+	}
+}
+
+func TestEnsureTwin_ExistingTwinNoPost(t *testing.T) {
+	s := newTwinStub(t)
+	s.users = []map[string]any{{"id": "u-t", "name": "a@b.de:robot", "domain_id": "dom-1", "twin_of": "a@b.de"}}
+	tw, err := s.client().EnsureTwin(&users.User{ID: "u-p", DomainID: "dom-1"}, "a@b.de", "pw")
+	if err != nil || len(s.posts) != 0 || tw.UserID != "u-t" {
+		t.Fatalf("twin = %+v, posts = %d, err = %v", tw, len(s.posts), err)
+	}
+}
+
+func TestEnsureTwin_ConflictFindsTheOtherOne(t *testing.T) {
+	s := newTwinStub(t)
+	s.conflict = true
+	tw, err := s.client().EnsureTwin(&users.User{ID: "u-p", DomainID: "dom-1"}, "a@b.de", "pw")
+	if err != nil || tw.UserID != "u-new" {
+		t.Fatalf("twin = %+v, err = %v", tw, err)
+	}
+}
+
+func TestListTwins(t *testing.T) {
+	s := newTwinStub(t)
+	s.users = []map[string]any{
+		{"id": "u1", "name": "a@b.de", "domain_id": "d"},
+		{"id": "u2", "name": "a@b.de:robot", "domain_id": "d", "twin_of": "A@b.de"},
+		{"id": "u3", "name": "x:robot", "domain_id": "d"},
+	}
+	got, err := s.client().ListTwins()
+	if err != nil || len(got) != 1 || got["a@b.de"].UserID != "u2" || got["a@b.de"].DomainID != "d" {
+		t.Fatalf("got %+v, err %v", got, err)
+	}
+}
+
+func sortedOps(s *twinStub) []string {
+	out := append([]string(nil), s.ops...)
+	sort.Strings(out)
+	return out
+}
+
+func TestMirrorTwin_GroupsOnlyManagedOnes(t *testing.T) {
+	s := newTwinStub(t)
+	s.groupsOf["u-p"] = []map[string]any{group("g-a", "managed-a"), {"id": "g-x", "name": "other-x", "description": "foreign"}}
+	s.groupsOf["u-t"] = []map[string]any{group("g-b", "managed-b"), {"id": "g-y", "name": "other-y", "description": "foreign"}}
+	res, err := s.client().MirrorTwin("u-p", Twin{UserID: "u-t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"addgroup g-a u-t", "delgroup g-b u-t"}
+	if got := sortedOps(s); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("ops = %v, want %v", got, want)
+	}
+	if res.GroupsAdded != 1 || res.GroupsRemoved != 1 {
+		t.Errorf("res = %+v", res)
+	}
+}
+
+func TestMirrorTwin_RolesOnlyMemberReaderOnManagedProjects(t *testing.T) {
+	s := newTwinStub(t)
+	s.managedProj["P"] = true
+	s.assigns["u-p"] = [][2]string{{"P", "r-member"}, {"Q", "r-admin"}, {"P", "r-admin"}}
+	res, err := s.client().MirrorTwin("u-p", Twin{UserID: "u-t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sortedOps(s); len(got) != 1 || got[0] != "addrole P u-t r-member" {
+		t.Errorf("ops = %v", got)
+	}
+	if res.RolesAdded != 1 || res.RolesRemoved != 0 {
+		t.Errorf("res = %+v", res)
+	}
+}
+
+func TestMirrorTwin_DemotionSwapsTheRole(t *testing.T) {
+	s := newTwinStub(t)
+	s.managedProj["P"] = true
+	s.assigns["u-p"] = [][2]string{{"P", "r-reader"}}
+	s.assigns["u-t"] = [][2]string{{"P", "r-member"}, {"Q", "r-admin"}}
+	res, err := s.client().MirrorTwin("u-p", Twin{UserID: "u-t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"addrole P u-t r-reader", "delrole P u-t r-member"}
+	if got := sortedOps(s); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("ops = %v, want %v", got, want)
+	}
+	if res.RolesAdded != 1 || res.RolesRemoved != 1 {
+		t.Errorf("res = %+v", res)
+	}
+}
+
+func TestMirrorTwin_StableWhenInSync(t *testing.T) {
+	s := newTwinStub(t)
+	s.managedProj["P"] = true
+	s.groupsOf["u-p"] = []map[string]any{group("g-a", "managed-a")}
+	s.groupsOf["u-t"] = []map[string]any{group("g-a", "managed-a")}
+	s.assigns["u-p"] = [][2]string{{"P", "r-member"}}
+	s.assigns["u-t"] = [][2]string{{"P", "r-member"}}
+	res, err := s.client().MirrorTwin("u-p", Twin{UserID: "u-t"})
+	if err != nil || len(s.ops) != 0 || res != (MirrorResult{}) {
+		t.Fatalf("ops = %v, res = %+v, err = %v", s.ops, res, err)
+	}
+}
+
+func TestDeleteTwin(t *testing.T) {
+	s := newTwinStub(t)
+	s.users = []map[string]any{{"id": "u-t", "name": "a:robot"}}
+	if err := s.client().DeleteTwin(Twin{UserID: "u-t"}); err != nil || len(s.ops) != 1 || s.ops[0] != "deleteuser u-t" {
+		t.Fatalf("ops = %v, err = %v", s.ops, err)
+	}
+}
+
+func TestResolveUserEmail_TwinIsEmpty(t *testing.T) {
+	u := &users.User{Name: "a@b.de:robot", Extra: map[string]any{"twin_of": "a@b.de", "email": "a@b.de"}}
+	if got := resolveUserEmail(u); got != "" {
+		t.Errorf("resolveUserEmail = %q, want empty", got)
+	}
+}
+
+func TestMemberSync_LeavesTwinsAlone(t *testing.T) {
+	stub := newEC2Stub(t)
+	stub.roles = map[string]string{"r-member": "member"}
+	stub.users = map[string]string{"u-twin": "a@b.de:robot", "u-kept": "kept@example.edu"}
+	stub.twins = map[string]string{"u-twin": "a@b.de"}
+	stub.assign("u-twin", "r-member")
+	stub.assign("u-kept", "r-member")
+	if _, err := stub.client().SyncProjectMembers("p1", []DesiredMember{{Email: "kept@example.edu", RoleName: "member"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.unassigned) != 0 {
+		t.Errorf("unassigned = %v, want none", stub.unassigned)
+	}
+	info, err := stub.client().ListProjectMemberInfo("p1")
+	if err != nil || len(info) != 1 || info[0].Email != "kept@example.edu" {
+		t.Errorf("info = %+v, err = %v", info, err)
+	}
+}
+
+func TestCollectOrphanedManagedUsers_NoTwin(t *testing.T) {
+	s := newTwinStub(t)
+	s.users = []map[string]any{{"id": "u-t", "name": "a@b.de:robot", "description": TwinDescription, "twin_of": "a@b.de"}}
+	got, err := s.client().CollectOrphanedManagedUsers()
+	if err != nil || len(got) != 0 {
+		t.Fatalf("got %v, err %v", got, err)
+	}
+}

@@ -411,6 +411,7 @@ func RunApplication() {
 				return nil, osErr
 			}
 			osClient.SetTagConfig(config.Reconciler.ManagedProjectTag, config.Reconciler.ResourceIDTagPrefix)
+			osClient.SetManagedGroupPrefix(config.Reconciler.GroupPrefix)
 			osClient.SetFederationConfig(config.Openstack.FederatedProvisioning, config.Openstack.FederatedIdPID, config.Openstack.FederatedProtocolID, config.Openstack.FederatedDomainID)
 
 			reconcilerCfg := reconciler.Config{

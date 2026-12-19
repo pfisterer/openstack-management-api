@@ -47,6 +47,8 @@ type OpenStackClient struct {
 
 	managedProjectTag   string
 	resourceIDTagPrefix string
+	// managedGroupPrefix is the name prefix of the Keystone groups this service creates (RECONCILER_GROUP_PREFIX); MirrorTwin copies only those.
+	managedGroupPrefix string
 
 	federatedProvisioning bool
 	federatedIdPID        string
@@ -193,6 +195,14 @@ func (c *OpenStackClient) EnsureProjectScope(projectID string) error {
 func (c *OpenStackClient) SetTagConfig(managedProjectTag, resourceIDTagPrefix string) {
 	c.managedProjectTag = managedProjectTag
 	c.resourceIDTagPrefix = resourceIDTagPrefix
+}
+
+// ManagedGroupDescription is the description every Keystone group this service creates carries, and what tells it apart from a foreign group of the same name.
+const ManagedGroupDescription = "Managed by openstack-management-api"
+
+// SetManagedGroupPrefix sets the name prefix of the Keystone groups this service manages (RECONCILER_GROUP_PREFIX). MirrorTwin copies only groups with this prefix and ManagedGroupDescription to a robot twin; with an empty prefix it copies none.
+func (c *OpenStackClient) SetManagedGroupPrefix(prefix string) {
+	c.managedGroupPrefix = prefix
 }
 
 // SetFederationConfig enables federated pre-provisioning and sets the IdP/protocol that a

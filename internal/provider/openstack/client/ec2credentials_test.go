@@ -19,6 +19,7 @@ type ec2Stub struct {
 	assignments []map[string]any               // GET /role_assignments
 	roles       map[string]string              // role id -> name
 	users       map[string]string              // user id -> name (an e-mail)
+	twins       map[string]string              // user id -> twin_of, for the users that are robot twins
 	deleted     []string                       // "user/access"
 	unassigned  []string                       // "role/user"
 	created     []map[string]string
@@ -47,7 +48,11 @@ func newEC2Stub(t *testing.T) *ec2Stub {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			write(w, 200, map[string]any{"user": map[string]any{"id": user, "name": name, "enabled": true}})
+			u := map[string]any{"id": user, "name": name, "enabled": true}
+			if of, ok := s.twins[user]; ok {
+				u["twin_of"] = of
+			}
+			write(w, 200, map[string]any{"user": u})
 			return
 		}
 		// /users/{id}/credentials/OS-EC2[/{access}]

@@ -156,7 +156,7 @@ func isRelationName(s string) bool {
 }
 
 // managedGroupDescription is the description every Keystone group this service creates carries, and what tells it apart from a foreign group of the same name.
-const managedGroupDescription = "Managed by openstack-management-api"
+const managedGroupDescription = osclient.ManagedGroupDescription
 
 // isManagedGroup reports whether a Keystone group is one this service created and may therefore manage.
 func isManagedGroup(g *groups.Group) bool {

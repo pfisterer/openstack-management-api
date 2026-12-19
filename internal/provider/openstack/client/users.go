@@ -164,6 +164,10 @@ func (c *OpenStackClient) GetUserByID(userID string) (*users.User, error) {
 // It checks the "email" key in Extra first (set by CreateUser), then falls back
 // to the user's Name which is typically the email for OIDC-federated accounts.
 func resolveUserEmail(user *users.User) string {
+	// A robot twin is a service account: no person, so no e-mail address the member sync could match or remove it by.
+	if IsTwin(user) {
+		return ""
+	}
 	email, _ := user.Extra["email"].(string)
 	// A plain address wins, from the e-mail field or else the name. Some
 	// accounts carry "Bennet Frey (s123@example.edu)" as their e-mail while

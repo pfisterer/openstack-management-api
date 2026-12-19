@@ -33,6 +33,7 @@ var pairConstructors = map[string]int{
 
 // storedGerman are German texts that are no answer of the API but stored, written once in the language of the platform (decided: stored history texts stay as they are): the notes the server writes into a node's history, and the purpose of imported projects and of the bootstrap's collection budget.
 var storedGerman = []string{
+	"Robot-Zwilling für OpenStack-Zugangsdaten aus dem Self-Service; Rechte gespiegelt, nicht von Hand ändern.",
 	"Direkt angelegt von einer Person, die das Budget verwaltet",
 	"Übernimmt das Limit des Budgets darüber",
 	"Direkt übernommen (gibt Ressourcen zurück, endet früher oder ändert nur Mitglieder)",

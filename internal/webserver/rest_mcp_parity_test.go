@@ -48,6 +48,10 @@ var routeDecisions = map[string]mcptest.Route{
 	"DELETE /v1/nodes/:id/s3-credentials/:access":   {Omitted: "S3-Schlüssel nur im Portal (Secret einmalig)"},
 	"GET /v1/nodes/:id/object-storage":              {Omitted: "the object storage page of the portal, next to the S3 keys (S3-Schlüssel nur im Portal); no MCP tools for object storage in this step"},
 
+	"GET /v1/openstack-credentials":        {Omitted: "Secret einmalig, nur im Portal und per API-Token"},
+	"POST /v1/openstack-credentials":       {Omitted: "Secret einmalig, nur im Portal und per API-Token"},
+	"DELETE /v1/openstack-credentials/:id": {Omitted: "Secret einmalig, nur im Portal und per API-Token"},
+
 	"GET /v1/estimate/options":   {Tools: []string{"estimate_options"}},
 	"POST /v1/estimate":          {Tools: []string{"estimate_resources"}},
 	"POST /v1/estimate/describe": {Omitted: "an agent is a language model itself and fills estimate_resources directly; the free-text description is for people in the portal"},
@@ -77,11 +81,13 @@ var routeDecisions = map[string]mcptest.Route{
 	"DELETE /v1/admin/catalog/:id":       {Omitted: "root admin operation; not offered to an agent"},
 }
 
-// registeredRoutes are the routes under /v1 as the router registers them, "METHOD /path". The handlers never run, so the config only has to make every group register: a token service, or /v1/tokens stays off.
+// registeredRoutes are the routes under /v1 as the router registers them, "METHOD /path". The handlers never run, so the config only has to make every group register: a token service, or /v1/tokens stays off, and the OpenStack credentials, or their routes stay off.
 func registeredRoutes() map[string]bool {
 	router := SetupGinWebserver(SetupConfig{
 		Log:    zap.NewNop().Sugar(),
 		Tokens: TokenConfig{Service: token.NewService("os_mgt_", token.NewMemoryStore())},
+		// The routes of the credentials exist only with their configuration.
+		API: APIConfig{OpenStackCredentials: &OpenStackCredentialsConfig{}},
 	})
 	routes := map[string]bool{}
 	for _, r := range router.Routes() {

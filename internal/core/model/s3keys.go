@@ -57,3 +57,38 @@ func (n *Node) HideS3Keys() {
 		n.Project = &p
 	}
 }
+
+// CloudAccessRoleReader is the role of a member who may hold OpenStack credentials but only reads.
+const CloudAccessRoleReader = "reader"
+
+// CloudAccessHolder says whether the person with email may hold OpenStack credentials of the project n and with which role: S3KeyHolder's owner and members with role S3KeyRole, who work as S3KeyRole, and members with role CloudAccessRoleReader, directly (user:<email>) or through a group token for which inGroup says whether the person is in it (what inGroup does not know counts as not a member). Where the person holds both roles, S3KeyRole wins. Emails are compared without regard to case. An empty email holds nothing. The project's status does not count here: the callers check it.
+func CloudAccessHolder(n Node, email string, inGroup func(groupToken string) (member, known bool)) (holds bool, role string) {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return false, ""
+	}
+	if strings.EqualFold(n.OwnerEmail(), email) {
+		return true, S3KeyRole
+	}
+	user := "user:" + email
+	reader := false
+	for _, au := range n.AuthorizedUsers {
+		if au.Role != S3KeyRole && au.Role != CloudAccessRoleReader {
+			continue
+		}
+		in := strings.EqualFold(au.Token, user)
+		if !in && strings.HasPrefix(au.Token, "group:") {
+			in, _ = inGroup(au.Token)
+		}
+		switch {
+		case in && au.Role == S3KeyRole:
+			return true, S3KeyRole
+		case in:
+			reader = true
+		}
+	}
+	if reader {
+		return true, CloudAccessRoleReader
+	}
+	return false, ""
+}

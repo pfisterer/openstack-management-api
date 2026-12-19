@@ -80,3 +80,32 @@ func TestHideS3Keys(t *testing.T) {
 		t.Error("the allocation's project")
 	}
 }
+
+// CloudAccessHolder is S3KeyHolder with the role reader added, and says which role the person works with: the owner and a member work as member, a reader only reads, and member wins where both hold.
+func TestCloudAccessHolder(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		users  []common.AuthorizedUser
+		email  string
+		member map[string]bool
+		holds  bool
+		role   string
+	}{
+		{name: "owner", email: "Owner@x", holds: true, role: "member"},
+		{name: "direct member", users: []common.AuthorizedUser{{Token: "user:mem@x", Role: "member"}}, email: "mem@x", holds: true, role: "member"},
+		{name: "direct reader", users: []common.AuthorizedUser{{Token: "user:read@x", Role: "reader"}}, email: "read@x", holds: true, role: "reader"},
+		{name: "reader through a group", users: []common.AuthorizedUser{{Token: "group:g", Role: "reader"}}, email: "stud@x", member: map[string]bool{"group:g": true}, holds: true, role: "reader"},
+		{name: "reader and member through a group", users: []common.AuthorizedUser{{Token: "user:x@x", Role: "reader"}, {Token: "group:g", Role: "member"}}, email: "x@x", member: map[string]bool{"group:g": true}, holds: true, role: "member"},
+		{name: "not in the group", users: []common.AuthorizedUser{{Token: "group:g", Role: "reader"}}, email: "stud@x"},
+		{name: "admin role holds nothing", users: []common.AuthorizedUser{{Token: "user:adm@x", Role: "admin"}}, email: "adm@x"},
+		{name: "no email", email: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &groups{member: tc.member}
+			holds, role := CloudAccessHolder(s3Project(tc.users...), tc.email, g.inGroup)
+			if holds != tc.holds || role != tc.role {
+				t.Errorf("got (%v, %q), want (%v, %q)", holds, role, tc.holds, tc.role)
+			}
+		})
+	}
+}

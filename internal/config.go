@@ -198,8 +198,10 @@ type AppConfiguration struct {
 	// AIaaS is where the AI service (aiaas-management-api) is and the token of the tree there; no URL = the provider is off.
 	AIaaS AIaaSConfig `json:"aiaas"`
 	// RGW is the object storage (Ceph RGW): the admin access for quotas and measurement, and the public S3 endpoint shown to people.
-	RGW                   RGWConfig `json:"rgw"`
-	ServiceTimeoutSeconds int       `json:"service_timeout_seconds"`
+	RGW RGWConfig `json:"rgw"`
+	// Twins is the robot twin per person and the OpenStack credentials made from it (package credentials); off by default.
+	Twins                 TwinsConfig `json:"twins"`
+	ServiceTimeoutSeconds int         `json:"service_timeout_seconds"`
 	// MaxAuthorizedUsers caps the members of a project of OpenStack (osclient.Rules): each entry costs the reconciler Keystone work on every run (a group plus an account per member), so the ceiling bounds what a single request can trigger. A course or department belongs in as ONE group token, not as N entries.
 	MaxAuthorizedUsers int `json:"max_authorized_users"`
 	// MaxAuthorizedUsersOther caps the members of a project of the AI service (aiaas.Rules) and of one no provider concerns yet (the tree's own ceiling): no Keystone work, so it may be far higher.
@@ -324,8 +326,14 @@ func loadAppConfiguration() (AppConfiguration, error) {
 		return AppConfiguration{}, err
 	}
 
+	twinsConfig, err := loadTwinsConfig()
+	if err != nil {
+		return AppConfiguration{}, err
+	}
+
 	cfg := AppConfiguration{
-		RGW: rgwConfig,
+		RGW:   rgwConfig,
+		Twins: twinsConfig,
 		Storage: StorageConfiguration{
 			Type:             strings.ToLower(strings.TrimSpace(envconf.String("DB_TYPE", "memory"))),
 			ConnectionString: envconf.String("DB_CONNECTION_STRING", "host=localhost user=postgres password=postgres dbname=openstack_management_api port=5432 sslmode=disable TimeZone=UTC"),
@@ -538,6 +546,37 @@ func (c RGWConfig) AdminEnabled() bool {
 	return c.AdminEndpoint != "" && c.AccessKey != "" && c.SecretKey != ""
 }
 
+// TwinsConfig is the robot twin per person (OPENSTACK_TWINS_ENABLED): the reconciler keeps a twin <email>:robot with the person's member and reader roles on the managed projects, and the API issues OpenStack credentials (application credentials) of it. Off: no twins, no routes, nothing in /v1/config.
+type TwinsConfig struct {
+	Enabled bool `json:"enabled"`
+	// PasswordKey (OPENSTACK_TWIN_PASSWORD_KEY, at least 32 bytes) derives the twins' passwords (osclient.TwinPassword); it is never logged and never in /v1/config. Changing it makes the twins' sessions fail once, and the next credential request resets the password.
+	PasswordKey []byte `json:"-"`
+	// CredentialMaxTTLHours (OPENSTACK_CREDENTIAL_MAX_TTL_HOURS) is the longest lifetime of a credential and makes one required; 0 allows ones that never expire.
+	CredentialMaxTTLHours int `json:"credential_max_ttl_hours"`
+}
+
+// twinPasswordKeyMinBytes is the shortest OPENSTACK_TWIN_PASSWORD_KEY.
+const twinPasswordKeyMinBytes = 32
+
+// loadTwinsConfig reads OPENSTACK_TWINS_ENABLED (default false), OPENSTACK_TWIN_PASSWORD_KEY and OPENSTACK_CREDENTIAL_MAX_TTL_HOURS (default 0). Switched on without a key of at least 32 bytes, or with a negative lifetime, is a startup error: a weak key would make every twin's password guessable. Switched off, the other two are not looked at.
+func loadTwinsConfig() (TwinsConfig, error) {
+	if !envconf.Bool("OPENSTACK_TWINS_ENABLED", false) {
+		return TwinsConfig{}, nil
+	}
+	c := TwinsConfig{
+		Enabled:               true,
+		PasswordKey:           []byte(envconf.String("OPENSTACK_TWIN_PASSWORD_KEY", "")),
+		CredentialMaxTTLHours: envconf.Int("OPENSTACK_CREDENTIAL_MAX_TTL_HOURS", 0),
+	}
+	if len(c.PasswordKey) < twinPasswordKeyMinBytes {
+		return TwinsConfig{}, fmt.Errorf("OPENSTACK_TWINS_ENABLED needs OPENSTACK_TWIN_PASSWORD_KEY of at least %d bytes", twinPasswordKeyMinBytes)
+	}
+	if c.CredentialMaxTTLHours < 0 {
+		return TwinsConfig{}, fmt.Errorf("OPENSTACK_CREDENTIAL_MAX_TTL_HOURS must not be negative")
+	}
+	return c, nil
+}
+
 // loadRGWConfig reads RGW_ADMIN_ENDPOINT, RGW_ADMIN_ACCESS_KEY, RGW_ADMIN_SECRET_KEY, RGW_REGION (default DHBW-MA), RGW_IMPLICIT_TENANTS (default false) and S3_PUBLIC_ENDPOINT. All three admin settings or none: a half-set admin access is a startup error, since it would otherwise silently leave the quota unenforced.
 func loadRGWConfig() (RGWConfig, error) {
 	c := RGWConfig{
@@ -725,6 +764,11 @@ func startupConfig(c AppConfiguration) map[string]any {
 			"secret_key":      redact.Secret(c.RGW.SecretKey),
 			"region":          c.RGW.Region,
 			"public_endpoint": c.RGW.PublicEndpoint,
+		},
+		"twins": map[string]any{
+			"enabled":                  c.Twins.Enabled,
+			"password_key":             redact.Secret(string(c.Twins.PasswordKey)),
+			"credential_max_ttl_hours": c.Twins.CredentialMaxTTLHours,
 		},
 		"service_timeout_seconds":    c.ServiceTimeoutSeconds,
 		"max_authorized_users":       c.MaxAuthorizedUsers,

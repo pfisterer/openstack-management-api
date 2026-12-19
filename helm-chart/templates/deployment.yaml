@@ -270,6 +270,20 @@ spec:
                   key: rgw-admin-secret-key
             {{- end }}
             {{- end }}
+            {{- with .Values.openstackManagementApi.twins }}
+            {{- if .enabled }}
+            # The robot twin per person and the OpenStack credentials made from it; the key derives the twins' passwords.
+            - name: OPENSTACK_TWINS_ENABLED
+              value: "true"
+            - name: OPENSTACK_TWIN_PASSWORD_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: openstack-twin-password-key
+            - name: OPENSTACK_CREDENTIAL_MAX_TTL_HOURS
+              value: {{ (($.Values.openstackManagementApi.credentials | default dict).maxTtlHours | default 0) | quote }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.openstackManagementApi.notify }}
             {{- if .url }}
             # The notification service (pfisterer/notifications): events on waiting approvals and decisions, withdrawn allocations, ending projects.

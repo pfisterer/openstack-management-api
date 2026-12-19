@@ -40,6 +40,7 @@ import (
 	"github.com/pfisterer/openstack-management-api/internal/provider/latex"
 	"github.com/pfisterer/openstack-management-api/internal/provider/openstack/catalog"
 	osclient "github.com/pfisterer/openstack-management-api/internal/provider/openstack/client"
+	"github.com/pfisterer/openstack-management-api/internal/provider/openstack/credentials"
 	"github.com/pfisterer/openstack-management-api/internal/provider/openstack/reconciler"
 	"github.com/pfisterer/openstack-management-api/internal/provider/openstack/rgw"
 	"github.com/pfisterer/openstack-management-api/internal/roleprovider"
@@ -432,6 +433,7 @@ func RunApplication() {
 				TerminationTagPrefix:     config.Reconciler.TerminationTagPrefix,
 				ManagedProjectTag:        config.Reconciler.ManagedProjectTag,
 				StatusTagPrefix:          config.Reconciler.StatusTagPrefix,
+				Twins:                    config.Twins.Enabled,
 			}
 			reconcilerCfg.RGW = rgwAdmin
 			reconcilerCfg.RGWTenants = config.RGW.ImplicitTenants
@@ -570,6 +572,7 @@ func RunApplication() {
 			Assistant:             assistantAPI,
 			Features:              config.FeatureGates,
 			ObjectStorage:         objectStorageConfig(config.RGW, config.Reconciler.Enabled, rgwAdmin, &liveOpenStack),
+			OpenStackCredentials:  openStackCredentialsConfig(config, &liveOpenStack, logger),
 		},
 		Tokens: webserver.TokenConfig{
 			Service: apiTokens,
@@ -718,6 +721,69 @@ func objectStorageConfig(c RGWConfig, reconcilerEnabled bool, admin rgw.Admin, l
 		out.Keys = s3Keys{live: live}
 	}
 	return out
+}
+
+// openStackCredentialsConfig is the OpenStack credentials of the API: only with OPENSTACK_TWINS_ENABLED and the reconciler, whose OpenStack connection they use; otherwise nil, which leaves the routes out. AuthURL and Region are the OpenStack connection's.
+func openStackCredentialsConfig(config AppConfiguration, live *atomic.Pointer[osclient.OpenStackClient], logger *zap.SugaredLogger) *webserver.OpenStackCredentialsConfig {
+	if !config.Twins.Enabled {
+		return nil
+	}
+	if !config.Reconciler.Enabled {
+		logger.Warnw("OPENSTACK_TWINS_ENABLED needs the reconciler (RECONCILER_ENABLED): no OpenStack credentials are offered")
+		return nil
+	}
+	return &webserver.OpenStackCredentialsConfig{
+		Service: liveCredentials{live: live, svc: credentials.Service{
+			PasswordKey: config.Twins.PasswordKey,
+			AuthURL:     config.Openstack.AuthURL,
+			Region:      config.Openstack.Region,
+			MaxTTL:      time.Duration(config.Twins.CredentialMaxTTLHours) * time.Hour,
+			Log:         logger,
+		}},
+		MaxTTLHours: config.Twins.CredentialMaxTTLHours,
+		AuthURL:     config.Openstack.AuthURL,
+		Region:      config.Openstack.Region,
+	}
+}
+
+// liveCredentials is the credentials service (webserver.OpenStackCredentialsAPI) over the reconciler's OpenStack connection; catalog.ErrUnavailable while it connects. svc is a template: its Keystone is set per call, so the service follows a reconnect.
+type liveCredentials struct {
+	live *atomic.Pointer[osclient.OpenStackClient]
+	svc  credentials.Service
+}
+
+func (l liveCredentials) service() (*credentials.Service, error) {
+	c := l.live.Load()
+	if c == nil {
+		return nil, catalog.ErrUnavailable
+	}
+	s := l.svc
+	s.KS = c
+	return &s, nil
+}
+
+func (l liveCredentials) Issue(email string, projects []credentials.Project, name string, ttl *time.Duration) ([]credentials.Issued, string, error) {
+	s, err := l.service()
+	if err != nil {
+		return nil, "", err
+	}
+	return s.Issue(email, projects, name, ttl)
+}
+
+func (l liveCredentials) List(email string) ([]osclient.AppCredential, error) {
+	s, err := l.service()
+	if err != nil {
+		return nil, err
+	}
+	return s.List(email)
+}
+
+func (l liveCredentials) Delete(email, id string) error {
+	s, err := l.service()
+	if err != nil {
+		return err
+	}
+	return s.Delete(email, id)
 }
 
 // s3Keys is Keystone's side of S3 keys (webserver.S3KeysAPI) over the reconciler's OpenStack connection; catalog.ErrUnavailable while it connects.

@@ -89,6 +89,8 @@ type ConfigResponse struct {
 	Features map[string]bool `json:"features"`
 	// ObjectStorage is the S3 object storage: endpoint, region and whether it is limited and measured per project. Absent when it is not offered here.
 	ObjectStorage *ObjectStorageInfo `json:"objectStorage,omitempty"`
+	// OpenStackCredentials says that people can create OpenStack credentials (application credentials of their robot twin) and how: the longest lifetime and what clouds.yaml names. Absent when they are not offered here.
+	OpenStackCredentials *OpenStackCredentialsInfo `json:"openstackCredentials,omitempty"`
 }
 
 // RetirementConfig is what happens to a released project here: whether it is
@@ -150,6 +152,11 @@ type APIService interface {
 	ObjectStorageView(id, provider string, userTokens common.TokenList) (tree.ObjectStorageProject, error)
 	ObjectStorageScope(id, provider, userEmail string, userTokens common.TokenList) (tree.ObjectStorageProject, error)
 	RecordS3Credential(id, provider, event string, key model.S3Key, actor model.Actor) error
+
+	// OpenStack credentials (api_openstack_credentials.go)
+	OpenStackCredentialScope(id, provider, userEmail string, userTokens common.TokenList) (tree.OpenStackCredentialProject, error)
+	OpenStackCredentialProjects(provider string) (map[string]tree.OpenStackCredentialProject, error)
+	RecordOpenStackCredential(id, event, credentialID, name string, actor model.Actor) error
 }
 
 // APIConfig configures API route registration.
@@ -191,6 +198,8 @@ type APIConfig struct {
 	Features features.Gates
 	// ObjectStorage is the object storage (api_object_storage.go); nil when S3_PUBLIC_ENDPOINT is not set, which answers its routes with 503 and leaves it out of /v1/config.
 	ObjectStorage *ObjectStorageConfig
+	// OpenStackCredentials is the OpenStack credentials (api_openstack_credentials.go); nil without OPENSTACK_TWINS_ENABLED, which leaves their routes out (404) and them out of /v1/config.
+	OpenStackCredentials *OpenStackCredentialsConfig
 	// Log receives the detail of internal errors, which callers only see as "Interner Fehler." (code internal). SetupGinWebserver fills it in.
 	Log *zap.SugaredLogger
 }
@@ -362,6 +371,8 @@ func RegisterApiRoutes(v1 *gin.RouterGroup, cfg APIConfig, log *zap.SugaredLogge
 		registerObjectStorageRoutes(nodes, cfg)
 	}
 
+	registerOpenStackCredentialRoutes(v1, cfg)
+
 	est := v1.Group("/estimate")
 	{
 		est.GET("/options", getEstimateOptions(cfg))
@@ -479,6 +490,7 @@ func getConfig(cfg APIConfig) gin.HandlerFunc {
 			Retirement:            cfg.Retirement,
 			Features:              cfg.Features.For(auth.EffectiveTokens),
 			ObjectStorage:         cfg.objectStorageInfo(),
+			OpenStackCredentials:  cfg.openStackCredentialsInfo(),
 		}
 		if cfg.Assistant != nil && cfg.Assistant.Agent != nil {
 			config.Assistant = "read_only"

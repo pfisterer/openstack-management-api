@@ -100,6 +100,21 @@
           },
           "additionalProperties": false
         },
+        "twins": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "passwordKey": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        "credentials": {
+          "type": "object",
+          "properties": {
+            "maxTtlHours": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": false
+        },
         "featureGates": {
           "type": "object",
           "additionalProperties": { "type": "array", "items": { "type": "string" } }

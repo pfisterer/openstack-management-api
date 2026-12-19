@@ -137,7 +137,7 @@ func TestIssuePersonMissing(t *testing.T) {
 	s := newSvc(f, 0)
 	f.person = nil
 	_, out, err := s.Issue(mail, projects("p1"), "x", nil)
-	if err == nil || !strings.Contains(err.Error(), "Konto in OpenStack noch nicht eingerichtet") || out != "" {
+	if !errors.Is(err, ErrNoAccount) || !strings.Contains(err.Error(), "Konto in OpenStack noch nicht eingerichtet") || out != "" {
 		t.Fatalf("err=%v", err)
 	}
 	if f.ensured != 0 || f.mirrored != 0 || len(f.opened) != 0 {

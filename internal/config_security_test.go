@@ -38,7 +38,7 @@ func TestResolveRoleProviderType(t *testing.T) {
 
 // The startup log of the configuration is an allowlist: no secret, no part of one, and the database only as user@host:port/db. It used to show the first four characters and the length of the database password, later a redacted copy of the whole configuration.
 func TestStartupConfigLogHasNoSecret(t *testing.T) {
-	secrets := []string{"dbpa55-secret-value", "hunter2-very-secret", "appcred-secret-value", "rp-token-value", "aiaas-token-value", "notify-token-value", "estimate-llm-key-value", "assistant-llm-key-value", "llm-webhook-secret-value", "overleaf-read-token-0123456789abcdef", "root-admin@example.org", "gated-person@example.org"}
+	secrets := []string{"dbpa55-secret-value", "hunter2-very-secret", "appcred-secret-value", "rp-token-value", "aiaas-token-value", "notify-token-value", "estimate-llm-key-value", "assistant-llm-key-value", "llm-webhook-secret-value", "overleaf-read-token-0123456789abcdef", "twin-key-value-0123456789-0123456789", "root-admin@example.org", "gated-person@example.org"}
 	var c AppConfiguration
 	c.Storage.Type = "postgres"
 	c.Storage.ConnectionString = "host=db.example port=5432 user=osmgt password='dbpa55-secret-value' dbname=osmgt sslmode=require"
@@ -50,6 +50,7 @@ func TestStartupConfigLogHasNoSecret(t *testing.T) {
 	c.Estimate.LLMAPIKey = "estimate-llm-key-value"
 	c.Assistant.LLMAPIKey = "assistant-llm-key-value"
 	c.LLMProjectWebhook = LLMProjectWebhookConfig{URLs: []string{"https://llm.example/hooks/project"}, Secret: "llm-webhook-secret-value"}
+	c.Twins = TwinsConfig{Enabled: true, PasswordKey: []byte("twin-key-value-0123456789-0123456789")}
 	c.ServiceReadTokens = map[string]string{"overleaf-sync": "overleaf-read-token-0123456789abcdef"}
 	c.RootAdminTokens = common.TokenList{"user:root-admin@example.org"}
 	c.FeatureGates = features.Gates{"latex": common.TokenList{"user:gated-person@example.org"}}

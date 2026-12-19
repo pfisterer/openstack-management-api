@@ -70,6 +70,15 @@ openstackManagementApi:
     # true when the RGW runs with rgw_keystone_implicit_tenants=true (each project its own namespace of buckets, user <id>$<id>); a project that owns buckets under the user without a tenant keeps it, empty users without a tenant are moved. Never with the setting s3.
     implicitTenants: false
 
+  # Robot twin per person and OpenStack credentials (application credentials, with a clouds.yaml for OpenTofu and the OpenStack CLI). enabled switches on the twins (<email>:robot, with the person's member and reader roles on the managed projects), the routes /v1/openstack-credentials and the entry openstackCredentials in /v1/config; needs reconciler.enabled. passwordKey (at least 32 bytes, e.g. openssl rand -hex 32) derives the twins' passwords; it goes into the Secret (key openstack-twin-password-key; with existingSecret it has to be there when enabled is true); the service does not start with enabled and no or a short key.
+  twins:
+    enabled: false
+    passwordKey: ""
+
+  # OpenStack credentials: maxTtlHours is the longest lifetime of a credential and makes one required; 0 allows credentials that never expire. Only with twins.enabled.
+  credentials:
+    maxTtlHours: 0
+
   # The notification service (pfisterer/notifications). url empty = no events. The token goes into the Secret (key notify-token); with existingSecret it has to be there.
   notify:
     url: ""

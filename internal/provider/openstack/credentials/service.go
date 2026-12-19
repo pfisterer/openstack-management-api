@@ -21,6 +21,8 @@ var (
 	ErrTTL = errors.New("invalid credential lifetime")
 	// ErrNotFound means the credential does not exist or does not belong to the person's twin.
 	ErrNotFound = errors.New("credential not found")
+	// ErrNoAccount means the person has no Keystone account yet, so there is no twin to issue for; it is not what the person can fix, but it goes away once they are a member of a project and the reconciler has run.
+	ErrNoAccount = errors.New("no OpenStack account yet")
 )
 
 // Keystone is the part of the Keystone client the service needs.
@@ -101,7 +103,7 @@ func (s *Service) Issue(email string, projects []Project, name string, ttl *time
 		return nil, "", fmt.Errorf("look up account: %w", err)
 	}
 	if person == nil {
-		return nil, "", msg.Errorf("Konto in OpenStack noch nicht eingerichtet", "OpenStack account not set up yet")
+		return nil, "", msg.Wrap(ErrNoAccount, msg.T("Konto in OpenStack noch nicht eingerichtet", "OpenStack account not set up yet"))
 	}
 	password := osclient.TwinPassword(s.PasswordKey, email)
 	twin, err := s.KS.EnsureTwin(person, email, password)

@@ -29,7 +29,7 @@ var (
 type Keystone interface {
 	EnsureTwin(person *users.User, email, password string) (osclient.Twin, error)
 	SetTwinPassword(userID, password string) error
-	FindUserByName(name string) (*users.User, error)
+	FindPerson(email string) (*users.User, error)
 	MirrorTwin(personUserID string, twin osclient.Twin) (osclient.MirrorResult, error)
 	OpenTwinSession(twin osclient.Twin, password, projectID string) (osclient.TwinSession, error)
 	ListTwins() (map[string]osclient.Twin, error)
@@ -98,7 +98,7 @@ func (s *Service) Issue(email string, projects []Project, name string, ttl *time
 	if err != nil {
 		return nil, "", err
 	}
-	person, err := s.KS.FindUserByName(email)
+	person, err := s.KS.FindPerson(email)
 	if err != nil {
 		return nil, "", fmt.Errorf("look up account: %w", err)
 	}

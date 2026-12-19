@@ -8,7 +8,7 @@ import (
 // twinClient is the slice of the OpenStack client that the twin phase needs. Narrow and declared here, like grantClient, so the phase can be tested without a cloud.
 type twinClient interface {
 	ListTwins() (map[string]osclient.Twin, error)
-	FindUserByName(string) (*users.User, error)
+	FindUserInDomain(name, domainID string) (*users.User, error)
 	MirrorTwin(string, osclient.Twin) (osclient.MirrorResult, error)
 	DeleteTwin(osclient.Twin) error
 }
@@ -34,13 +34,14 @@ func (r *Reconciler) loadTwins() {
 	}
 }
 
-// mirrorTwins runs after members and groups are in sync: every twin takes over the groups and member/reader roles of its person, and a twin whose person no longer exists in Keystone is deleted together with its application credentials. A failing lookup never deletes (only a clean not-found does), and a failure on one twin is logged and does not stop the others.
+// mirrorTwins runs after members and groups are in sync: every twin takes over the groups and member/reader roles of its person, and a twin whose person no longer exists in the twin's domain is deleted together with its application credentials. A failing lookup never deletes (only a clean not-found does), and a failure on one twin is logged and does not stop the others.
 func (r *Reconciler) mirrorTwins(res *Counters) {
 	if r.twinsUnknown || len(r.twinList) == 0 {
 		return
 	}
 	for _, twin := range r.twinList {
-		person, err := r.twins.FindUserByName(twin.Email)
+		// In the twin's own domain only: the twin was made there for the person found there, and a namesake in another domain is somebody else.
+		person, err := r.twins.FindUserInDomain(twin.Email, twin.DomainID)
 		if err != nil {
 			r.log.Warnw("Could not look up the person of a robot twin, leaving the twin as it is", "email", twin.Email, "error", err)
 			continue

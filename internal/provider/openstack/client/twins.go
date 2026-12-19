@@ -62,9 +62,12 @@ func newTwin(u *users.User) Twin {
 	return Twin{UserID: u.ID, Email: strings.ToLower(of), DomainID: u.DomainID}
 }
 
-// ListTwins returns all robot twins by the lower-case e-mail address of their person.
+// ListTwins returns all robot twins by the lower-case e-mail address of their person. It lists through the project-scoped identity client where there is one: twins live in their person's domain, and a domain-scoped token would list only the service's own.
 func (c *OpenStackClient) ListTwins() (map[string]Twin, error) {
-	all, err := c.ListUsers()
+	all, err := CollectIterator(NewPagerIterator(
+		func() pagination.Pager { return users.List(c.userLookupSvc(), nil) },
+		users.ExtractUsers,
+	))
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
 	}

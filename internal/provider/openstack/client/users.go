@@ -212,6 +212,19 @@ func (c *OpenStackClient) findUserInDomain(userName, domainID string) (*users.Us
 	return iter.Next()
 }
 
+// FindUserInDomain finds a user by name in the given domain through the client that sees every domain; nil when there is none.
+func (c *OpenStackClient) FindUserInDomain(userName, domainID string) (*users.User, error) {
+	return c.findUserInDomain(userName, domainID)
+}
+
+// FindPerson finds the Keystone account of the person with this e-mail address, wherever it lives: with federated provisioning in the IdP's domain, otherwise in any domain. It goes through the project-scoped identity client where there is one, because Keystone narrows a domain-scoped token's user listing to that domain and the people are not in the service's own. Nil when there is none.
+func (c *OpenStackClient) FindPerson(email string) (*users.User, error) {
+	if c.federatedProvisioning && c.federatedDomainID != "" {
+		return c.findUserInDomain(email, c.federatedDomainID)
+	}
+	return c.findUserInDomain(email, "")
+}
+
 // FindUserByName finds a user by their name
 func (c *OpenStackClient) FindUserByName(userName string) (*users.User, error) {
 	iter := NewPagerIterator(

@@ -9,11 +9,12 @@ import (
 	osclient "github.com/pfisterer/openstack-management-api/internal/provider/openstack/client"
 )
 
-// fakeTwins is a twinClient: persons are the Keystone users by name, calls records what was asked.
+// fakeTwins is a twinClient: persons are the Keystone users by name, domainOf the domain of a person (unset: the domain of every twin), calls records what was asked.
 type fakeTwins struct {
 	twins     map[string]osclient.Twin
 	listErr   error
 	persons   map[string]string
+	domainOf  map[string]string
 	lookupErr map[string]error
 	mirrorErr map[string]error
 	calls     []string
@@ -25,7 +26,7 @@ func (f *fakeTwins) ListTwins() (map[string]osclient.Twin, error) {
 	return f.twins, f.listErr
 }
 
-func (f *fakeTwins) FindUserByName(name string) (*users.User, error) {
+func (f *fakeTwins) findByName(name string) (*users.User, error) {
 	if err := f.lookupErr[name]; err != nil {
 		return nil, err
 	}
@@ -34,6 +35,16 @@ func (f *fakeTwins) FindUserByName(name string) (*users.User, error) {
 		return nil, nil
 	}
 	return &users.User{ID: id, Name: name}, nil
+}
+
+func (f *fakeTwins) FindUserInDomain(name, domainID string) (*users.User, error) {
+	if d, ok := f.domainOf[name]; ok && d != domainID {
+		if err := f.lookupErr[name]; err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	return f.findByName(name)
 }
 
 func (f *fakeTwins) MirrorTwin(personID string, t osclient.Twin) (osclient.MirrorResult, error) {
@@ -110,6 +121,31 @@ func TestFailingLookupNeverDeletesTheTwin(t *testing.T) {
 		}
 	}
 	if res.TwinsDeleted != 0 || res.TwinsMirrored != 1 {
+		t.Errorf("counters %+v", res)
+	}
+}
+
+// The person is looked up in the twin's own domain: a namesake in another domain is somebody else, so the twin of a person gone from its domain is deleted, and a person still there keeps its twin.
+func TestTwinPersonIsLookedUpInTheTwinsDomain(t *testing.T) {
+	f := &fakeTwins{
+		twins: map[string]osclient.Twin{
+			"a@x.de": {UserID: "ta", Email: "a@x.de", DomainID: "default"},
+			"b@x.de": {UserID: "tb", Email: "b@x.de", DomainID: "default"},
+		},
+		persons:  map[string]string{"a@x.de": "pa", "b@x.de": "pb"},
+		domainOf: map[string]string{"a@x.de": "default", "b@x.de": "other"},
+	}
+	r := twinReconciler(Config{Twins: true}, f)
+	var res Counters
+	r.loadTwins()
+	r.mirrorTwins(&res)
+	if !slices.Contains(f.calls, "mirror:pa->ta") || slices.Contains(f.calls, "delete:ta") {
+		t.Errorf("person in the twin's domain must keep its twin: calls %v", f.calls)
+	}
+	if !slices.Contains(f.calls, "delete:tb") || slices.Contains(f.calls, "mirror:pb->tb") {
+		t.Errorf("namesake in another domain must not keep the twin: calls %v", f.calls)
+	}
+	if res.TwinsDeleted != 1 || res.TwinsMirrored != 1 {
 		t.Errorf("counters %+v", res)
 	}
 }

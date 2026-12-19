@@ -384,3 +384,92 @@ func TestCollectOrphanedManagedUsers_NoTwin(t *testing.T) {
 		t.Fatalf("got %v, err %v", got, err)
 	}
 }
+
+// narrowed returns a client like svc-os-mgt on staging: its own identity client carries a domain-scoped token, which Keystone answers with the users of that domain only (none of the stub's, here), and the stub is reachable only through the project-scoped identity client, which sees every domain. Any other call on the domain-scoped client is recorded.
+func (s *twinStub) narrowed(t *testing.T) (*OpenStackClient, *[]string) {
+	t.Helper()
+	var asked []string
+	var mu sync.Mutex
+	domain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		if r.Method == http.MethodGet && r.URL.Path == "/users" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"users":[]}`))
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(domain.Close)
+	c := s.client()
+	c.projectScoped.Store(&projectScopedServices{identity: c.Identity})
+	c.Identity = &gophercloud.ServiceClient{Endpoint: domain.URL + "/", ProviderClient: &gophercloud.ProviderClient{}}
+	return c, &asked
+}
+
+// The finding on staging: the person lives in "default", the service's token is scoped to its own domain, so a lookup through that token finds nobody and the request answered 409 no_account.
+func TestFindPerson_SeesOtherDomainsThroughTheProjectScopedClient(t *testing.T) {
+	s := newTwinStub(t)
+	s.users = []map[string]any{{"id": "u-p", "name": "s1@example.edu", "domain_id": "default"}}
+	c, asked := s.narrowed(t)
+	p, err := c.FindPerson("s1@example.edu")
+	if err != nil || p == nil || p.ID != "u-p" {
+		t.Fatalf("person = %+v, err = %v, want u-p", p, err)
+	}
+	if len(*asked) != 0 {
+		t.Errorf("domain-scoped client asked: %v", *asked)
+	}
+}
+
+// With federated provisioning the person is the account in the IdP's domain, not a namesake elsewhere.
+func TestFindPerson_FederatedTakesTheIdPsDomain(t *testing.T) {
+	s := newTwinStub(t)
+	s.users = []map[string]any{
+		{"id": "u-other", "name": "s1@example.edu", "domain_id": "dhbw-managed"},
+		{"id": "u-p", "name": "s1@example.edu", "domain_id": "default"},
+	}
+	c, _ := s.narrowed(t)
+	c.SetFederationConfig(true, "idp", "openid", "default")
+	p, err := c.FindPerson("s1@example.edu")
+	if err != nil || p == nil || p.ID != "u-p" {
+		t.Fatalf("person = %+v, err = %v, want u-p from the IdP's domain", p, err)
+	}
+}
+
+func TestFindUserInDomain_OnlyThatDomain(t *testing.T) {
+	s := newTwinStub(t)
+	s.users = []map[string]any{{"id": "u-p", "name": "a@b.de", "domain_id": "default"}}
+	c, _ := s.narrowed(t)
+	if p, err := c.FindUserInDomain("a@b.de", "default"); err != nil || p == nil || p.ID != "u-p" {
+		t.Fatalf("in default: %+v, %v", p, err)
+	}
+	if p, err := c.FindUserInDomain("a@b.de", "other"); err != nil || p != nil {
+		t.Fatalf("in other: %+v, %v, want nil", p, err)
+	}
+}
+
+// Twins live in their person's domain; listed through the domain-scoped token they were never seen, so the reconciler never mirrored or deleted them and the list of credentials stayed empty.
+func TestListTwins_SeesEveryDomain(t *testing.T) {
+	s := newTwinStub(t)
+	s.users = []map[string]any{{"id": "u-t", "name": "a@b.de:robot", "domain_id": "default", "twin_of": "a@b.de"}}
+	c, asked := s.narrowed(t)
+	got, err := c.ListTwins()
+	if err != nil || got["a@b.de"].UserID != "u-t" {
+		t.Fatalf("got %+v, err %v", got, err)
+	}
+	if len(*asked) != 0 {
+		t.Errorf("domain-scoped client asked: %v", *asked)
+	}
+}
+
+// The app always calls SetFederationConfig, so the IdP's domain is "default" even with federation off; then the person may live in any domain.
+func TestFindPerson_WithoutFederationAnyDomain(t *testing.T) {
+	s := newTwinStub(t)
+	s.users = []map[string]any{{"id": "u-p", "name": "a@b.de", "domain_id": "dhbw-managed"}}
+	c, _ := s.narrowed(t)
+	c.SetFederationConfig(false, "", "", "")
+	if p, err := c.FindPerson("a@b.de"); err != nil || p == nil || p.ID != "u-p" {
+		t.Fatalf("person = %+v, err = %v, want u-p", p, err)
+	}
+}

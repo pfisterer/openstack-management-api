@@ -31,6 +31,7 @@ type fakeKS struct {
 	createdNames  []string
 	createdDescs  []string
 	createdExpiry []*time.Time
+	lookedUp      []string
 }
 
 func (f *fakeKS) EnsureTwin(p *users.User, email, pw string) (osclient.Twin, error) {
@@ -42,7 +43,8 @@ func (f *fakeKS) SetTwinPassword(id, pw string) error {
 	f.pwSet = append(f.pwSet, id+":"+pw)
 	return nil
 }
-func (f *fakeKS) FindUserByName(n string) (*users.User, error) {
+func (f *fakeKS) FindPerson(email string) (*users.User, error) {
+	f.lookedUp = append(f.lookedUp, email)
 	return f.person, nil
 }
 func (f *fakeKS) MirrorTwin(string, osclient.Twin) (osclient.MirrorResult, error) {
@@ -129,6 +131,18 @@ func TestIssueHappyPath(t *testing.T) {
 	}
 	if issued[0].CloudName != "proj-p1" || !strings.Contains(out, "sec-p2") {
 		t.Fatalf("out %s", out)
+	}
+}
+
+// The person is looked up with FindPerson, which sees the person's domain; a plain lookup by name through the service's domain-scoped token found nobody on staging.
+func TestIssueLooksThePersonUpWithFindPerson(t *testing.T) {
+	f := &fakeKS{}
+	s := newSvc(f, 0)
+	if _, _, err := s.Issue(mail, projects("p1"), "tofu", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.lookedUp) != 1 || f.lookedUp[0] != mail {
+		t.Fatalf("looked up %v, want [%s]", f.lookedUp, mail)
 	}
 }
 

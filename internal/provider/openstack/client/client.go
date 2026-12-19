@@ -366,18 +366,13 @@ func newOSAdmin(
 		"region", region,
 		"insecure", insecure)
 
-	provider, err := openstack.NewClient(authURL)
+	provider, err := newProviderClient(authURL, insecure)
 	if err != nil {
 		return nil, err
 	}
-
-	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if insecure {
-		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 		sugaredLogger.Warn("TLS certificate verification disabled")
 	}
-
-	provider.HTTPClient = http.Client{Transport: transport}
 
 	if err := openstack.Authenticate(provider, authOpts); err != nil {
 		return nil, fmt.Errorf("authentication failed: %w", err)

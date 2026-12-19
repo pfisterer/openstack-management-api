@@ -1,10 +1,8 @@
 package osclient
 
 import (
-	"crypto/tls"
 	"errors"
 	"fmt"
-	"net/http"
 	"path"
 	"slices"
 	"strings"
@@ -70,15 +68,10 @@ func (c *OpenStackClient) OpenProjectSession(projectID string) (*ProjectSession,
 	if c.passwordAuth == nil {
 		return nil, ErrNoProjectSession
 	}
-	provider, err := openstack.NewClient(c.authURL)
+	provider, err := newProviderClient(c.authURL, c.insecure)
 	if err != nil {
 		return nil, err
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if c.insecure {
-		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	}
-	provider.HTTPClient = http.Client{Transport: transport}
 	if err := openstack.Authenticate(provider, gophercloud.AuthOptions{
 		IdentityEndpoint: c.authURL,
 		Username:         c.passwordAuth.Username,

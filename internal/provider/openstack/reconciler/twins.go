@@ -1,0 +1,67 @@
+package reconciler
+
+import (
+	"github.com/gophercloud/gophercloud/openstack/identity/v3/users"
+	osclient "github.com/pfisterer/openstack-management-api/internal/provider/openstack/client"
+)
+
+// twinClient is the slice of the OpenStack client that the twin phase needs. Narrow and declared here, like grantClient, so the phase can be tested without a cloud.
+type twinClient interface {
+	ListTwins() (map[string]osclient.Twin, error)
+	FindUserByName(string) (*users.User, error)
+	MirrorTwin(string, osclient.Twin) (osclient.MirrorResult, error)
+	DeleteTwin(osclient.Twin) error
+}
+
+// loadTwins reads the robot twins once at the start of a pass, so that syncGroupMembers knows which group members are twins and leaves them to mirrorTwins. Does nothing unless twins are enabled, and never in a dry run. When the list cannot be read, twinsUnknown stays set for the pass: group sync then removes nobody (it could not tell a twin from a stranger) and the twin phase is skipped, so the next pass starts over.
+func (r *Reconciler) loadTwins() {
+	r.twinIDs = nil
+	r.twinsUnknown = false
+	r.twinList = nil
+	if !r.cfg.Twins || r.cfg.DryRun || r.twins == nil {
+		return
+	}
+	list, err := r.twins.ListTwins()
+	if err != nil {
+		r.twinsUnknown = true
+		r.log.Warnw("Could not list robot twins, group sync keeps all members and the twin phase is skipped for this pass", "error", err)
+		return
+	}
+	r.twinList = list
+	r.twinIDs = make(map[string]struct{}, len(list))
+	for _, t := range list {
+		r.twinIDs[t.UserID] = struct{}{}
+	}
+}
+
+// mirrorTwins runs after members and groups are in sync: every twin takes over the groups and member/reader roles of its person, and a twin whose person no longer exists in Keystone is deleted together with its application credentials. A failing lookup never deletes (only a clean not-found does), and a failure on one twin is logged and does not stop the others.
+func (r *Reconciler) mirrorTwins(res *Counters) {
+	if r.twinsUnknown || len(r.twinList) == 0 {
+		return
+	}
+	for _, twin := range r.twinList {
+		person, err := r.twins.FindUserByName(twin.Email)
+		if err != nil {
+			r.log.Warnw("Could not look up the person of a robot twin, leaving the twin as it is", "email", twin.Email, "error", err)
+			continue
+		}
+		if person == nil {
+			if err := r.twins.DeleteTwin(twin); err != nil {
+				r.log.Warnw("Could not delete the robot twin of a vanished person", "email", twin.Email, "twin_user_id", twin.UserID, "error", err)
+				continue
+			}
+			r.log.Infow("Deleted robot twin of a vanished person", "email", twin.Email, "twin_user_id", twin.UserID)
+			res.TwinsDeleted++
+			continue
+		}
+		m, err := r.twins.MirrorTwin(person.ID, twin)
+		if err != nil {
+			r.log.Warnw("Could not mirror robot twin", "email", twin.Email, "twin_user_id", twin.UserID, "error", err)
+			continue
+		}
+		if m != (osclient.MirrorResult{}) {
+			r.log.Infow("Mirrored robot twin", "email", twin.Email, "groups_added", m.GroupsAdded, "groups_removed", m.GroupsRemoved, "roles_added", m.RolesAdded, "roles_removed", m.RolesRemoved)
+		}
+		res.TwinsMirrored++
+	}
+}

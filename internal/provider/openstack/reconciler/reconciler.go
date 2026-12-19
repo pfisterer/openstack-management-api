@@ -140,6 +140,8 @@ type Config struct {
 	RGW rgw.Admin
 	// RGWTenants: the RGW runs with rgw_keystone_implicit_tenants=true, so a project gets its own namespace of buckets with its user <id>$<id> (rgw.TenantUID); a project that owns buckets under the user without a tenant keeps that one. See rgwUser.
 	RGWTenants bool
+	// Twins mirrors every person's robot twin (<email>:robot) on each pass and deletes twins whose person vanished. Off by default: nothing is read or written for twins.
+	Twins bool
 }
 
 // Counters is what one run did; GetStatus reports the last successful run's.
@@ -167,6 +169,9 @@ type Counters struct {
 	ProjectsRetagged int `json:"projects_retagged"`
 	// S3KeysRevoked counts the remembered S3 keys taken back from people who may no longer hold them (sweepS3Keys), or that would be in a dry run.
 	S3KeysRevoked int `json:"s3_keys_revoked"`
+	// TwinsMirrored counts the robot twins brought in line with their person, TwinsDeleted those removed because the person is gone.
+	TwinsMirrored int `json:"twins_mirrored"`
+	TwinsDeleted  int `json:"twins_deleted"`
 	// PurgesPending counts projects still being emptied after this pass (scheduleFollowUp); not part of the status.
 	PurgesPending int `json:"-"`
 }
@@ -199,7 +204,12 @@ type Reconciler struct {
 	osClient *osclient.OpenStackClient
 	// ec2 is osClient's part for S3 keys, used by sweepS3Keys; nil without OpenStack. Tests substitute a fake.
 	ec2 osclient.EC2Credentials
-	cfg Config
+	// twins is osClient's part for robot twins; nil without OpenStack. Tests substitute a fake. twinList and twinIDs are the twins loaded at the start of the pass, twinsUnknown says the listing failed (see loadTwins).
+	twins        twinClient
+	twinList     map[string]osclient.Twin
+	twinIDs      map[string]struct{}
+	twinsUnknown bool
+	cfg          Config
 	// rgwTimeout bounds each call to the RGW; zero is rgwCallTimeout.
 	rgwTimeout time.Duration
 	// catalog is read through resources(): root admins add and withdraw
@@ -258,6 +268,7 @@ func New(
 	}
 	if osClient != nil {
 		r.ec2 = osClient
+		r.twins = osClient
 	}
 	return r
 }
@@ -462,6 +473,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Counters, error) {
 	// corresponding Keystone group ID. Built here and reused in Phase 4 when
 	// assigning groups to projects.
 	// groupMembers is the role provider's answer per group token from the same sync, for taking S3 keys back in Phase 4; a group it has no answer for is missing.
+	r.loadTwins()
 	groupTokenToOSID, groupMembers := r.syncGroups(ctx, activeLeaves, &res)
 
 	// What uses each availability, for all projects in one read; nil when it
@@ -534,6 +546,9 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Counters, error) {
 			res.ProjectsSynced++
 		}
 	}
+
+	// ── Phase 4.2: robot twins follow their persons ──────────────────────────
+	r.mirrorTwins(&res)
 
 	// ── Phase 4.5: S3 keys of released and archived projects ─────────────────
 	//

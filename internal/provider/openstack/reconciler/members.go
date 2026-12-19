@@ -323,18 +323,7 @@ func (r *Reconciler) syncGroupMembers(ctx context.Context, groupToken, groupName
 		}
 	}
 
-	// Remove users no longer in the desired set.
-	for id := range currentSet {
-		if _, ok := desiredUserIDs[id]; ok {
-			continue
-		}
-		if err := r.osClient.RemoveUserFromGroup(groupID, id); err != nil {
-			r.log.Warnw("Failed to remove user from group",
-				"group", groupName, "user_id", id, "error", err)
-		} else {
-			r.log.Infow("Removed user from group", "group", groupName, "user_id", id)
-		}
-	}
+	r.removeStaleGroupMembers(r.osClient, groupID, groupName, currentSet, desiredUserIDs)
 
 	res.GroupsSynced++
 	return members, known
@@ -434,6 +423,33 @@ func (r *Reconciler) syncGroupAssignments(leaf model.Node, osProjectID string, g
 		} else {
 			r.log.Infow("Removed group from project",
 				"group_id", groupID, "os_project_id", osProjectID)
+		}
+	}
+}
+
+// groupMemberRemover is the part of the OpenStack client that removeStaleGroupMembers needs.
+type groupMemberRemover interface {
+	RemoveUserFromGroup(groupID, userID string) error
+}
+
+// removeStaleGroupMembers removes the users from a group that are no longer wanted in it. Robot twins are not in the wanted set by design: mirrorTwins owns their membership, so they are skipped. If the twins could not be listed this pass, nobody is removed, because a twin cannot be told from a stranger.
+func (r *Reconciler) removeStaleGroupMembers(c groupMemberRemover, groupID, groupName string, current, desired map[string]struct{}) {
+	for id := range current {
+		if _, ok := desired[id]; ok {
+			continue
+		}
+		if _, twin := r.twinIDs[id]; twin {
+			continue
+		}
+		if r.twinsUnknown {
+			r.log.Warnw("Twins unknown, not removing user from group", "group", groupName, "user_id", id)
+			continue
+		}
+		if err := c.RemoveUserFromGroup(groupID, id); err != nil {
+			r.log.Warnw("Failed to remove user from group",
+				"group", groupName, "user_id", id, "error", err)
+		} else {
+			r.log.Infow("Removed user from group", "group", groupName, "user_id", id)
 		}
 	}
 }

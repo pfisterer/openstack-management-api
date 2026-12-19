@@ -11,6 +11,8 @@ CLIENT_DIR := $(DOC_DIR)/client-typescript
 CLIENT_PKG_DIR := ./client-npm
 NPM_PKG_NAME := @dhbw-cloud/os-mgt-client
 EMBED_FILE := $(DOC_DIR)/embedded.go
+GO_CLIENT_DIR := ./client-go
+OAPI_CODEGEN := github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.5.0
 
 # Docker Image details
 DOCKER_REPO ?= ghcr.io/pfisterer/$(PROJECT_NAME)
@@ -19,7 +21,7 @@ DOCKER_PLATFORMS ?= linux/amd64,linux/arm64
 
 .DEFAULT_GOAL := all
 
-.PHONY: publish all image build clean doc convert client bundle npm-package npm-pack npm-publish check swag run help install-npm docker docker-login docker-build multi-arch-build dev helm-update test bump version-check
+.PHONY: client-go publish all image build clean doc convert client bundle npm-package npm-pack npm-publish check swag run help install-npm docker docker-login docker-build multi-arch-build dev helm-update test bump version-check
 
 all: test bundle build
 
@@ -55,13 +57,20 @@ convert-to-openapi3: generate-swagger-json install-npm
 	@echo "✅ OpenAPI v3 spec: $(OPENAPI_YAML)"
 
 # Generate TypeScript client from OpenAPI 3 spec
-client: convert-to-openapi3 install-npm
+client: client-go convert-to-openapi3 install-npm
 	@echo "📦 Generating TypeScript client..."
 	@mkdir -p $(CLIENT_DIR)
 	@set -e; \
 	npx openapi-ts -i "file://$(abspath $(OPENAPI_YAML))" -o "$(CLIENT_DIR)" -c @hey-api/client-fetch
 	rm -f $(OPENAPI_YAML)
 	@echo "✅ TS client generated in $(CLIENT_DIR)"
+
+# Generate the Go client (module client-go, package osmgt) from the OpenAPI 3 spec; the generated file is checked in. The spec stays in place for `client`, which removes it.
+client-go: convert-to-openapi3
+	@echo "📦 Generating Go client..."
+	@set -e; cd $(GO_CLIENT_DIR) && go run $(OAPI_CODEGEN) -config oapi-codegen.yaml $(abspath $(OPENAPI_YAML))
+	@cd $(GO_CLIENT_DIR) && go mod tidy
+	@echo "✅ Go client generated in $(GO_CLIENT_DIR)"
 
 # Embed the API description into the binary. The TypeScript client used to be
 # bundled in here too and served under /client; consumers take it from npm now
@@ -260,6 +269,7 @@ help:
 	@echo "  generate-swagger-json   → Generate swagger.json"
 	@echo "  convert-to-openapi3     → Convert swagger.json → openapi3.json"
 	@echo "  client                  → Generate TypeScript client"
+	@echo "  client-go               → Generate Go client (client-go/)"
 	@echo "  bundle                  → Bundle client into JS"
 	@echo "              → Bundle web UI dependencies"
 	@echo "  docker-build            → Build Docker image"
@@ -269,7 +279,7 @@ help:
 	@echo "  helm-update             → Update Helm chart"
 
 # make publish — release from this machine instead of waiting for CI, for test and stable versions alike: runs the checks, builds the image for the cluster (linux/amd64; the build stage runs natively and cross-compiles, see the Dockerfile), pushes it and the Helm chart to GHCR, and only then pushes the commits. CI then finds the version published and just verifies that it builds; tags and GitHub releases of stable versions stay with CI. Refuses a dirty tree and a version that is already published, so what is in the registry is always exactly one commit. Needs `docker login ghcr.io` and `helm registry login ghcr.io` with a token that may write packages.
-publish: version-check test
+publish: version-check test client-go
 	@test -z "$$(git status --porcelain)" || { echo "✗ uncommitted changes — commit first"; exit 1; }
 	@set -e; V=$$(tr -d '\n' < VERSION); I=ghcr.io/pfisterer/openstack-management-api; \
 	if docker buildx imagetools inspect "$$I:$$V" >/dev/null 2>&1; then echo "✗ $$I:$$V is already published — bump the version first"; exit 1; fi; \
@@ -277,5 +287,6 @@ publish: version-check test
 	docker buildx build --platform linux/amd64 --tag "$$I:$$V" --tag "$$I:latest" --push .; \
 	rm -rf tmp/chart && mkdir -p tmp/chart && helm package helm-chart/ --destination tmp/chart >/dev/null; \
 	helm push tmp/chart/*.tgz oci://ghcr.io/pfisterer/charts; \
-	git push; \
+	git tag "client-go/v$$V"; \
+	git push; git push origin "client-go/v$$V"; \
 	echo "✅ $$I:$$V and its chart are published, commits pushed — CI only verifies"

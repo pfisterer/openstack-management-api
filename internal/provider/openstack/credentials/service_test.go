@@ -107,7 +107,7 @@ func projects(n ...string) []Project {
 func TestIssueHappyPath(t *testing.T) {
 	f := &fakeKS{}
 	s := newSvc(f, 0)
-	issued, out, err := s.Issue(mail, projects("p1", "p2"), "tofu", nil)
+	issued, out, err := s.Issue(mail, projects("p1", "p2"), "tofu", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestIssueHappyPath(t *testing.T) {
 func TestIssueLooksThePersonUpWithFindPerson(t *testing.T) {
 	f := &fakeKS{}
 	s := newSvc(f, 0)
-	if _, _, err := s.Issue(mail, projects("p1"), "tofu", nil); err != nil {
+	if _, _, err := s.Issue(mail, projects("p1"), "tofu", nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.lookedUp) != 1 || f.lookedUp[0] != mail {
@@ -150,7 +150,7 @@ func TestIssuePersonMissing(t *testing.T) {
 	f := &fakeKS{}
 	s := newSvc(f, 0)
 	f.person = nil
-	_, out, err := s.Issue(mail, projects("p1"), "x", nil)
+	_, out, err := s.Issue(mail, projects("p1"), "x", nil, false)
 	if !errors.Is(err, ErrNoAccount) || !strings.Contains(err.Error(), "Konto in OpenStack noch nicht eingerichtet") || out != "" {
 		t.Fatalf("err=%v", err)
 	}
@@ -162,7 +162,7 @@ func TestIssuePersonMissing(t *testing.T) {
 func TestIssueRetriesOnceAfterTwinAuth(t *testing.T) {
 	f := &fakeKS{authFails: 1}
 	s := newSvc(f, 0)
-	if _, _, err := s.Issue(mail, projects("p1"), "x", nil); err != nil {
+	if _, _, err := s.Issue(mail, projects("p1"), "x", nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.pwSet) != 1 || f.pwSet[0] != "t1:"+osclient.TwinPassword([]byte("k"), mail) || len(f.opened) != 2 {
@@ -173,7 +173,7 @@ func TestIssueRetriesOnceAfterTwinAuth(t *testing.T) {
 func TestIssueTwinAuthTwiceFails(t *testing.T) {
 	f := &fakeKS{authFails: 5}
 	s := newSvc(f, 0)
-	_, out, err := s.Issue(mail, projects("p1"), "x", nil)
+	_, out, err := s.Issue(mail, projects("p1"), "x", nil, false)
 	if !errors.Is(err, osclient.ErrTwinAuth) || out != "" || len(f.opened) != 2 || len(f.pwSet) != 1 {
 		t.Fatalf("err=%v opened=%v pwSet=%v", err, f.opened, f.pwSet)
 	}
@@ -182,7 +182,7 @@ func TestIssueTwinAuthTwiceFails(t *testing.T) {
 func TestIssueRollsBack(t *testing.T) {
 	f := &fakeKS{failProject: "p2"}
 	s := newSvc(f, 0)
-	issued, out, err := s.Issue(mail, projects("p1", "p2", "p3"), "x", nil)
+	issued, out, err := s.Issue(mail, projects("p1", "p2", "p3"), "x", nil, false)
 	if err == nil || issued != nil || out != "" {
 		t.Fatalf("err=%v", err)
 	}
@@ -211,7 +211,7 @@ func TestIssueTTL(t *testing.T) {
 	} {
 		f := &fakeKS{}
 		s := newSvc(f, tc.max)
-		_, _, err := s.Issue(mail, projects("p1"), "x", tc.ttl)
+		_, _, err := s.Issue(mail, projects("p1"), "x", tc.ttl, false)
 		if tc.ok != (err == nil) || (!tc.ok && !errors.Is(err, ErrTTL)) {
 			t.Fatalf("%s: err=%v", name, err)
 		}
@@ -263,5 +263,19 @@ func TestDeleteKeystone404IsNotFound(t *testing.T) {
 	s := newSvc(f, 0)
 	if err := s.Delete(mail, "mine"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestIssueEphemeralMarksDescription(t *testing.T) {
+	f := &fakeKS{}
+	s := newSvc(f, 0)
+	if _, _, err := s.Issue(mail, projects("p1"), "tofu", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if f.createdDescs[0] != "Self-Service (OpenTofu): tofu (a@dhbw.de, Projekt node-p1)" || !IsEphemeral(f.createdDescs[0]) {
+		t.Fatalf("desc %q", f.createdDescs[0])
+	}
+	if IsEphemeral("Self-Service: tofu (a@dhbw.de, Projekt node-p1)") || IsEphemeral("") {
+		t.Fatal("ordinary description counted as ephemeral")
 	}
 }

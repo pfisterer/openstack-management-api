@@ -13,6 +13,7 @@ import (
 
 	"github.com/pfisterer/openstack-management-api/internal/common"
 	"github.com/pfisterer/openstack-management-api/internal/core/model"
+	"github.com/pfisterer/openstack-management-api/internal/core/tree"
 	"github.com/pfisterer/openstack-management-api/internal/dev"
 	"github.com/pfisterer/openstack-management-api/internal/identity"
 	"github.com/pfisterer/openstack-management-api/internal/provider/openstack/catalog"
@@ -30,7 +31,7 @@ type fakeCredentials struct {
 	creds    map[string][]osclient.AppCredential
 }
 
-func (f *fakeCredentials) Issue(email string, projects []credentials.Project, name string, ttl *time.Duration) ([]credentials.Issued, string, error) {
+func (f *fakeCredentials) Issue(email string, projects []credentials.Project, name string, ttl *time.Duration, ephemeral bool) ([]credentials.Issued, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.issueErr != nil {
@@ -46,7 +47,10 @@ func (f *fakeCredentials) Issue(email string, projects []credentials.Project, na
 	var yaml strings.Builder
 	for _, p := range projects {
 		f.next++
-		cr := osclient.AppCredential{ID: fmt.Sprintf("cred-%d", f.next), Name: fmt.Sprintf("%s #%06d", name, f.next), ProjectID: p.KeystoneProjectID, Roles: []string{"member"}}
+		cr := osclient.AppCredential{ID: fmt.Sprintf("cred-%d", f.next), Name: fmt.Sprintf("%s #%06d", name, f.next), ProjectID: p.KeystoneProjectID, Roles: []string{"member"}, Description: credentials.DescriptionPrefix + name}
+		if ephemeral {
+			cr.Description = credentials.EphemeralDescriptionPrefix + name
+		}
 		if ttl != nil {
 			t := time.Now().UTC().Add(*ttl)
 			cr.ExpiresAt = &t
@@ -366,5 +370,69 @@ func TestOpenStackCredentials_Config(t *testing.T) {
 	}
 	if !strings.Contains(rr.Body.String(), `"maxTtlHours":720`) || !strings.Contains(rr.Body.String(), `"authUrl":"https://keystone.example/v3"`) || !strings.Contains(rr.Body.String(), `"region":"RegionOne"`) {
 		t.Errorf("%s", rr.Body.String())
+	}
+}
+
+func historyEvents(n model.Node, event string) int {
+	c := 0
+	for _, e := range n.History {
+		if e.Event == event {
+			c++
+		}
+	}
+	return c
+}
+
+// Ephemeral credentials (OpenTofu) are marked, listed as ephemeral and leave no history entry, neither on create nor on delete; ordinary ones are recorded as before.
+func TestOpenStackCredentials_Ephemeral(t *testing.T) {
+	env := newCredentialsEnv(t, 0)
+	h := env.as(userFaculty)
+	rr := postCredentials(t, h, map[string]any{"node_ids": []string{"p_001"}, "name": "tofu", "expires_in_hours": 1, "ephemeral": true})
+	assertStatus(t, rr, http.StatusCreated)
+	var created webserver.OpenStackCredentialsCreated
+	mustDecode(t, rr, &created)
+	eph := created.Credentials[0]
+	if !eph.Ephemeral {
+		t.Errorf("created credential not ephemeral: %+v", eph)
+	}
+	for _, d := range env.fake.creds {
+		if len(d) != 1 || !credentials.IsEphemeral(d[0].Description) {
+			t.Errorf("descriptions %+v", d)
+		}
+	}
+	if got := historyEvents(nodeOf(t, env, "p_001"), tree.EventOpenStackCredentialCreated); got != 0 {
+		t.Fatalf("ephemeral create wrote %d history entries", got)
+	}
+
+	rr = postCredentials(t, h, map[string]any{"node_ids": []string{"p_001"}, "name": "laptop", "expires_in_hours": 24})
+	assertStatus(t, rr, http.StatusCreated)
+	var ordinary webserver.OpenStackCredentialsCreated
+	mustDecode(t, rr, &ordinary)
+	if ordinary.Credentials[0].Ephemeral {
+		t.Error("ordinary credential reported ephemeral")
+	}
+	if got := historyEvents(nodeOf(t, env, "p_001"), tree.EventOpenStackCredentialCreated); got != 1 {
+		t.Fatalf("ordinary create: %d history entries, want 1", got)
+	}
+
+	rr = do(t, h, http.MethodGet, "/v1/openstack-credentials", "", nil)
+	assertStatus(t, rr, http.StatusOK)
+	var list []webserver.OpenStackCredentialListItem
+	mustDecode(t, rr, &list)
+	flags := map[string]bool{}
+	for _, it := range list {
+		flags[it.ID] = it.Ephemeral
+	}
+	if len(list) != 2 || !flags[eph.ID] || flags[ordinary.Credentials[0].ID] {
+		t.Errorf("list flags %v", flags)
+	}
+
+	assertStatus(t, do(t, h, http.MethodDelete, "/v1/openstack-credentials/"+eph.ID, "", nil), http.StatusNoContent)
+	if got := historyEvents(nodeOf(t, env, "p_001"), tree.EventOpenStackCredentialDeleted); got != 0 {
+		t.Fatalf("ephemeral delete wrote %d history entries", got)
+	}
+	assertStatus(t, do(t, h, http.MethodDelete, "/v1/openstack-credentials/"+ordinary.Credentials[0].ID, "", nil), http.StatusNoContent)
+	if got := historyEvents(nodeOf(t, env, "p_001"), tree.EventOpenStackCredentialDeleted); got != 1 {
+		t.Fatalf("ordinary delete: %d history entries, want 1", got)
 	}
 }

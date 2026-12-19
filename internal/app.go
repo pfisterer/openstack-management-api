@@ -762,12 +762,12 @@ func (l liveCredentials) service() (*credentials.Service, error) {
 	return &s, nil
 }
 
-func (l liveCredentials) Issue(email string, projects []credentials.Project, name string, ttl *time.Duration) ([]credentials.Issued, string, error) {
+func (l liveCredentials) Issue(email string, projects []credentials.Project, name string, ttl *time.Duration, ephemeral bool) ([]credentials.Issued, string, error) {
 	s, err := l.service()
 	if err != nil {
 		return nil, "", err
 	}
-	return s.Issue(email, projects, name, ttl)
+	return s.Issue(email, projects, name, ttl, ephemeral)
 }
 
 func (l liveCredentials) List(email string) ([]osclient.AppCredential, error) {

@@ -1526,6 +1526,9 @@ type WebserverConfigResponseAssistant string
 
 // WebserverCreateOpenStackCredentialsRequest defines model for webserver.CreateOpenStackCredentialsRequest.
 type WebserverCreateOpenStackCredentialsRequest struct {
+	// Ephemeral Ephemeral marks short-lived credentials of a tool run (OpenTofu): they are not recorded in the project history, neither their creation nor their deletion, and are marked in their Keystone description. Default false.
+	Ephemeral *bool `json:"ephemeral,omitempty"`
+
 	// ExpiresInHours ExpiresInHours is the lifetime in hours (at least 1); null or missing means it never expires, where the deployment allows that.
 	ExpiresInHours *int `json:"expires_in_hours,omitempty"`
 
@@ -1680,6 +1683,9 @@ type WebserverObjectStorageOverview struct {
 
 // WebserverOpenStackCredential defines model for webserver.OpenStackCredential.
 type WebserverOpenStackCredential struct {
+	// Ephemeral Ephemeral is true for a short-lived credential of a tool run (OpenTofu), which the project history does not record.
+	Ephemeral *bool `json:"ephemeral,omitempty"`
+
 	// ExpiresAt ExpiresAt is when it ends (RFC3339), null when it does not.
 	ExpiresAt         *string `json:"expires_at,omitempty"`
 	Id                *string `json:"id,omitempty"`
@@ -1693,6 +1699,9 @@ type WebserverOpenStackCredential struct {
 
 // WebserverOpenStackCredentialListItem defines model for webserver.OpenStackCredentialListItem.
 type WebserverOpenStackCredentialListItem struct {
+	// Ephemeral Ephemeral is true for a short-lived credential of a tool run (OpenTofu), which the project history does not record.
+	Ephemeral *bool `json:"ephemeral,omitempty"`
+
 	// ExpiresAt ExpiresAt is when it ends (RFC3339), null when it does not.
 	ExpiresAt         *string `json:"expires_at,omitempty"`
 	Id                *string `json:"id,omitempty"`

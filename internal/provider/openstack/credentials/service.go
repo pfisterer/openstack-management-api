@@ -39,6 +39,18 @@ type Keystone interface {
 
 var _ Keystone = (*osclient.OpenStackClient)(nil)
 
+const (
+	// DescriptionPrefix starts the Keystone description of a credential made in the portal or by API.
+	DescriptionPrefix = "Self-Service: "
+	// EphemeralDescriptionPrefix starts the Keystone description of a short-lived credential of a tool run (OpenTofu): it marks the credential as ephemeral, so that it is not recorded in the project history, neither its creation nor its deletion.
+	EphemeralDescriptionPrefix = "Self-Service (OpenTofu): "
+)
+
+// IsEphemeral tells whether a credential with this Keystone description was created as ephemeral (see EphemeralDescriptionPrefix).
+func IsEphemeral(description string) bool {
+	return strings.HasPrefix(description, EphemeralDescriptionPrefix)
+}
+
 // Project is a project a credential is issued for: the node id in the self-service, its name and the Keystone project id.
 type Project struct {
 	NodeID, Name, KeystoneProjectID string
@@ -92,8 +104,8 @@ func randomSuffix() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// Issue creates one application credential per project for the twin of the person (created and mirrored first) and returns them with the clouds.yaml. When one project fails, the credentials already created are deleted and no clouds.yaml is returned.
-func (s *Service) Issue(email string, projects []Project, name string, ttl *time.Duration) ([]Issued, string, error) {
+// Issue creates one application credential per project for the twin of the person (created and mirrored first) and returns them with the clouds.yaml; ephemeral marks their Keystone description (IsEphemeral). When one project fails, the credentials already created are deleted and no clouds.yaml is returned.
+func (s *Service) Issue(email string, projects []Project, name string, ttl *time.Duration, ephemeral bool) ([]Issued, string, error) {
 	expires, err := s.expiry(ttl)
 	if err != nil {
 		return nil, "", err
@@ -116,7 +128,7 @@ func (s *Service) Issue(email string, projects []Project, name string, ttl *time
 	var issued []Issued
 	taken := map[string]bool{}
 	for _, p := range projects {
-		cred, err := s.issueOne(twin, password, email, p, name, expires)
+		cred, err := s.issueOne(twin, password, email, p, name, expires, ephemeral)
 		if err != nil {
 			s.rollback(twin, issued)
 			return nil, "", err
@@ -131,7 +143,7 @@ func (s *Service) Issue(email string, projects []Project, name string, ttl *time
 	return issued, out, nil
 }
 
-func (s *Service) issueOne(twin osclient.Twin, password, email string, p Project, name string, expires *time.Time) (osclient.AppCredential, error) {
+func (s *Service) issueOne(twin osclient.Twin, password, email string, p Project, name string, expires *time.Time, ephemeral bool) (osclient.AppCredential, error) {
 	sess, err := s.KS.OpenTwinSession(twin, password, p.KeystoneProjectID)
 	if errors.Is(err, osclient.ErrTwinAuth) {
 		if err := s.KS.SetTwinPassword(twin.UserID, password); err != nil {
@@ -146,7 +158,11 @@ func (s *Service) issueOne(twin osclient.Twin, password, email string, p Project
 	if err != nil {
 		return osclient.AppCredential{}, fmt.Errorf("random suffix: %w", err)
 	}
-	cred, err := sess.CreateAppCredential(name+" #"+suffix, fmt.Sprintf("Self-Service: %s (%s, Projekt %s)", name, email, p.NodeID), expires)
+	prefix := DescriptionPrefix
+	if ephemeral {
+		prefix = EphemeralDescriptionPrefix
+	}
+	cred, err := sess.CreateAppCredential(name+" #"+suffix, fmt.Sprintf("%s%s (%s, Projekt %s)", prefix, name, email, p.NodeID), expires)
 	if err != nil {
 		return osclient.AppCredential{}, fmt.Errorf("create credential for project %q: %w", p.Name, err)
 	}

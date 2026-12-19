@@ -172,7 +172,7 @@ type Counters struct {
 	// TwinsMirrored counts the robot twins brought in line with their person, TwinsDeleted those removed because the person is gone.
 	TwinsMirrored int `json:"twins_mirrored"`
 	TwinsDeleted  int `json:"twins_deleted"`
-	// TwinCredentialsPruned counts application credentials of robot twins deleted because the twin holds no role on their project any more.
+	// TwinCredentialsPruned counts application credentials of robot twins deleted because the twin holds no role on their project any more (a delete that finds the credential gone counts too).
 	TwinCredentialsPruned int `json:"twin_credentials_pruned"`
 	// PurgesPending counts projects still being emptied after this pass (scheduleFollowUp); not part of the status.
 	PurgesPending int `json:"-"`
@@ -552,7 +552,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Counters, error) {
 	}
 
 	// ── Phase 4.2: robot twins follow their persons ──────────────────────────
-	r.mirrorTwins(&res)
+	r.mirrorTwins(&res, r.membershipCertain(activeLeaves, groupMembers))
 
 	// ── Phase 4.5: S3 keys of released and archived projects ─────────────────
 	//

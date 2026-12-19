@@ -2,11 +2,15 @@ package reconciler
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/gophercloud/gophercloud"
 	"github.com/gophercloud/gophercloud/openstack/identity/v3/users"
+	"github.com/pfisterer/openstack-management-api/internal/common"
+	"github.com/pfisterer/openstack-management-api/internal/core/model"
 	osclient "github.com/pfisterer/openstack-management-api/internal/provider/openstack/client"
 )
 
@@ -102,7 +106,7 @@ func TestTwinsAreMirroredOncePerPerson(t *testing.T) {
 	r := twinReconciler(Config{Twins: true}, f)
 	var res Counters
 	r.loadTwins()
-	r.mirrorTwins(&res)
+	r.mirrorTwins(&res, true)
 	slices.Sort(f.calls)
 	want := []string{"list", "listcreds:ta", "listcreds:tb", "mirror:pa->ta", "mirror:pb->tb"}
 	if !slices.Equal(f.calls, want) {
@@ -119,7 +123,7 @@ func TestTwinOfVanishedPersonIsDeleted(t *testing.T) {
 	r := twinReconciler(Config{Twins: true}, f)
 	var res Counters
 	r.loadTwins()
-	r.mirrorTwins(&res)
+	r.mirrorTwins(&res, true)
 	if !slices.Contains(f.calls, "delete:tb") || slices.Contains(f.calls, "mirror:pb->tb") {
 		t.Errorf("calls %v", f.calls)
 	}
@@ -135,7 +139,7 @@ func TestFailingLookupNeverDeletesTheTwin(t *testing.T) {
 	r := twinReconciler(Config{Twins: true}, f)
 	var res Counters
 	r.loadTwins()
-	r.mirrorTwins(&res)
+	r.mirrorTwins(&res, true)
 	for _, c := range f.calls {
 		if c == "delete:tb" || c == "mirror:pb->tb" {
 			t.Errorf("unexpected call %q", c)
@@ -159,7 +163,7 @@ func TestTwinPersonIsLookedUpInTheTwinsDomain(t *testing.T) {
 	r := twinReconciler(Config{Twins: true}, f)
 	var res Counters
 	r.loadTwins()
-	r.mirrorTwins(&res)
+	r.mirrorTwins(&res, true)
 	if !slices.Contains(f.calls, "mirror:pa->ta") || slices.Contains(f.calls, "delete:ta") {
 		t.Errorf("person in the twin's domain must keep its twin: calls %v", f.calls)
 	}
@@ -177,7 +181,7 @@ func TestFailingMirrorDoesNotStopTheOthers(t *testing.T) {
 	r := twinReconciler(Config{Twins: true}, f)
 	var res Counters
 	r.loadTwins()
-	r.mirrorTwins(&res)
+	r.mirrorTwins(&res, true)
 	if !slices.Contains(f.calls, "mirror:pb->tb") || res.TwinsMirrored != 1 {
 		t.Errorf("calls %v, counters %+v", f.calls, res)
 	}
@@ -189,7 +193,7 @@ func TestNoTwinCallsWhenOffOrDryRun(t *testing.T) {
 		r := twinReconciler(cfg, f)
 		var res Counters
 		r.loadTwins()
-		r.mirrorTwins(&res)
+		r.mirrorTwins(&res, true)
 		if len(f.calls) != 0 || res != (Counters{}) {
 			t.Errorf("%s: calls %v, counters %+v", name, f.calls, res)
 		}
@@ -203,7 +207,7 @@ func TestTwinPhaseIsStableOverTwoPasses(t *testing.T) {
 	for range 2 {
 		var res Counters
 		r.loadTwins()
-		r.mirrorTwins(&res)
+		r.mirrorTwins(&res, true)
 		if res.TwinsMirrored != 2 || res.TwinsDeleted != 0 {
 			t.Errorf("counters %+v", res)
 		}
@@ -247,7 +251,7 @@ func TestGroupSyncRemovesNobodyWhenTwinsCouldNotBeListed(t *testing.T) {
 	r := twinReconciler(Config{Twins: true}, f)
 	r.loadTwins()
 	var res Counters
-	r.mirrorTwins(&res)
+	r.mirrorTwins(&res, true)
 	rm := &fakeRemover{}
 	r.removeStaleGroupMembers(rm, "g1", "managed-x", set("pa", "ta", "stranger"), set("pa"))
 	if len(rm.removed) != 0 {
@@ -291,7 +295,7 @@ func runTwinPhase(f *fakeTwins) Counters {
 	r := twinReconciler(Config{Twins: true}, f)
 	var res Counters
 	r.loadTwins()
-	r.mirrorTwins(&res)
+	r.mirrorTwins(&res, true)
 	return res
 }
 
@@ -372,5 +376,60 @@ func TestNoPruneCallsForVanishedPerson(t *testing.T) {
 		if c == "listcreds:tb" || c == "projects:tb" || strings.HasPrefix(c, "delcred:tb") {
 			t.Errorf("unexpected call %q", c)
 		}
+	}
+}
+
+// A pass in which a group answer is unknown (a bad import emptied a group) must not delete credentials irreversibly: the twin is mirrored all the same.
+func TestNoPruneInAPassWithUncertainMembership(t *testing.T) {
+	f := twoTwins()
+	f.creds = map[string][]osclient.AppCredential{"ta": credsFor("B")}
+	f.projects = map[string]map[string]bool{"ta": {}}
+	r := twinReconciler(Config{Twins: true}, f)
+	var res Counters
+	r.loadTwins()
+	r.mirrorTwins(&res, false)
+	if got := deletedCreds(f); len(got) != 0 || res.TwinCredentialsPruned != 0 || res.TwinsMirrored != 2 {
+		t.Errorf("deleted %v, counters %+v", got, res)
+	}
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, "listcreds") || strings.HasPrefix(c, "projects") {
+			t.Errorf("unexpected call %q", c)
+		}
+	}
+}
+
+func TestMembershipCertain(t *testing.T) {
+	leaf := func(groups ...string) model.Node {
+		var list []common.AuthorizedUser
+		for _, g := range groups {
+			list = append(list, common.AuthorizedUser{Token: g})
+		}
+		return model.Node{AuthorizedUsers: list}
+	}
+	known := map[string]map[string]struct{}{"group:a": {}}
+	r := twinReconciler(Config{Twins: true}, twoTwins())
+	if !r.membershipCertain([]model.Node{leaf("x@y.de")}, nil) {
+		t.Error("no group tokens: certain")
+	}
+	if r.membershipCertain([]model.Node{leaf("group:a")}, known) {
+		t.Error("group tokens without a role provider: uncertain")
+	}
+	r.roleProvider = groupUsers{}
+	if !r.membershipCertain([]model.Node{leaf("group:a")}, known) {
+		t.Error("all answers known: certain")
+	}
+	if r.membershipCertain([]model.Node{leaf("group:a", "group:b")}, known) {
+		t.Error("answer for group:b missing: uncertain")
+	}
+}
+
+func TestPruneCountsNotFoundDeleteAsSuccess(t *testing.T) {
+	f := twoTwins()
+	delete(f.twins, "b@x.de")
+	f.creds = map[string][]osclient.AppCredential{"ta": credsFor("B")}
+	f.projects = map[string]map[string]bool{"ta": {}}
+	f.delErr = map[string]error{"c-B": fmt.Errorf("delete: %w", gophercloud.ErrDefault404{})}
+	if res := runTwinPhase(f); res.TwinCredentialsPruned != 1 {
+		t.Errorf("counters %+v", res)
 	}
 }

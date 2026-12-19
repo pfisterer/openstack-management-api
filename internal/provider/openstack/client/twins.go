@@ -270,7 +270,7 @@ func (c *OpenStackClient) directTwinRoles(userID string, managed, roleIDs map[st
 	}
 }
 
-// TwinProjectIDs returns the projects on which the user holds at least one effective role assignment, any role: group memberships and implied roles count, domain-scoped assignments do not.
+// TwinProjectIDs returns the projects on which the user holds at least one effective role assignment, any role: group memberships and implied roles count, domain-scoped assignments do not. It lists through the domain-scoped client, so Keystone only returns projects of that token's domain, which is where every managed project lives.
 func (c *OpenStackClient) TwinProjectIDs(userID string) (map[string]bool, error) {
 	iter := NewPagerIterator(
 		func() pagination.Pager {

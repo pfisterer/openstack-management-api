@@ -2,6 +2,7 @@ package reconciler
 
 import (
 	"github.com/gophercloud/gophercloud/openstack/identity/v3/users"
+	"github.com/pfisterer/openstack-management-api/internal/core/model"
 	osclient "github.com/pfisterer/openstack-management-api/internal/provider/openstack/client"
 )
 
@@ -37,10 +38,13 @@ func (r *Reconciler) loadTwins() {
 	}
 }
 
-// mirrorTwins runs after members and groups are in sync: every twin takes over the groups and member/reader roles of its person and is enabled exactly when its person is, its application credentials for projects on which it holds no role (deleted project, lost roles) are pruned, and a twin whose person no longer exists in the twin's domain is deleted together with its application credentials. A failing lookup never deletes (only a clean not-found does), and a failure on one twin is logged and does not stop the others. Pruning decides per project only, never per role, and deletes nothing when the mirroring or either listing failed.
-func (r *Reconciler) mirrorTwins(res *Counters) {
+// mirrorTwins runs after members and groups are in sync: every twin takes over the groups and member/reader roles of its person and is enabled exactly when its person is, its application credentials for projects on which it holds no role (deleted project, lost roles) are pruned, and a twin whose person no longer exists in the twin's domain is deleted together with its application credentials. A failing lookup never deletes (only a clean not-found does), and a failure on one twin is logged and does not stop the others. Pruning decides per project only, never per role, and deletes nothing when the mirroring or either listing failed, nor in a pass in which group membership is uncertain (prune is false, see membershipCertain): a group emptied by a bad import heals with the next one, but a deleted credential cannot be restored.
+func (r *Reconciler) mirrorTwins(res *Counters, prune bool) {
 	if r.twinsUnknown || len(r.twinList) == 0 {
 		return
+	}
+	if !prune {
+		r.log.Warnw("Group membership is uncertain in this pass (a role provider answer is missing or empty), mirroring robot twins without pruning their application credentials")
 	}
 	for _, twin := range r.twinList {
 		// In the twin's own domain only: the twin was made there for the person found there, and a namesake in another domain is somebody else.
@@ -67,7 +71,9 @@ func (r *Reconciler) mirrorTwins(res *Counters) {
 			r.log.Infow("Mirrored robot twin", "email", twin.Email, "groups_added", m.GroupsAdded, "groups_removed", m.GroupsRemoved, "roles_added", m.RolesAdded, "roles_removed", m.RolesRemoved, "enabled_changed", m.EnabledChanged)
 		}
 		res.TwinsMirrored++
-		r.pruneTwinCredentials(twin, res)
+		if prune {
+			r.pruneTwinCredentials(twin, res)
+		}
 	}
 }
 
@@ -97,4 +103,21 @@ func (r *Reconciler) pruneTwinCredentials(twin osclient.Twin, res *Counters) {
 		r.log.Infow("Deleted application credential of robot twin without a role on its project", "email", twin.Email, "credential_id", c.ID, "project_id", c.ProjectID)
 		res.TwinCredentialsPruned++
 	}
+}
+
+// membershipCertain reports whether every group token the active leaves reference has a known answer in this pass's groupMembers (from syncGroups), the same condition under which sweepS3Keys takes keys back. Without group tokens it is true; with tokens but no role provider it is false.
+func (r *Reconciler) membershipCertain(activeLeaves []model.Node, groupMembers map[string]map[string]struct{}) bool {
+	tokens := collectGroupTokens(activeLeaves)
+	if len(tokens) == 0 {
+		return true
+	}
+	if r.roleProvider == nil {
+		return false
+	}
+	for token := range tokens {
+		if _, ok := groupMembers[token]; !ok {
+			return false
+		}
+	}
+	return true
 }

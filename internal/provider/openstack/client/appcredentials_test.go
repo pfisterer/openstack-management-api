@@ -188,3 +188,16 @@ func TestDeleteAppCredential(t *testing.T) {
 		t.Errorf("err = %v, want not found", err)
 	}
 }
+
+func TestCreateAppCredential_ExpiryIsSentAsUTC(t *testing.T) {
+	s := newAppCredStub(t)
+	sess, _ := s.client().OpenTwinSession(testTwin, "pw", "p1")
+	exp := time.Date(2030, 5, 6, 8, 8, 9, 0, time.FixedZone("CET", 3600))
+	if _, err := sess.CreateAppCredential("cli", "", &exp); err != nil {
+		t.Fatal(err)
+	}
+	body := s.created[0]["application_credential"].(map[string]any)
+	if body["expires_at"] != "2030-05-06T07:08:09" {
+		t.Errorf("expires_at = %v, want the UTC wall time 2030-05-06T07:08:09", body["expires_at"])
+	}
+}

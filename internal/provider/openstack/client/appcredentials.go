@@ -84,6 +84,11 @@ func (c *OpenStackClient) OpenTwinSession(twin Twin, password, projectID string)
 }
 
 func (s *twinSession) CreateAppCredential(name, description string, expiresAt *time.Time) (AppCredential, error) {
+	if expiresAt != nil {
+		// gophercloud writes the time without a zone and Keystone reads it as UTC, so convert first.
+		utc := expiresAt.UTC()
+		expiresAt = &utc
+	}
 	created, err := applicationcredentials.Create(s.identity, s.twin.UserID, applicationcredentials.CreateOpts{
 		Name:         name,
 		Description:  description,

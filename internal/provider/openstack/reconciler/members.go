@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/gophercloud/gophercloud/openstack/identity/v3/groups"
+	"github.com/gophercloud/gophercloud/openstack/identity/v3/users"
 	"github.com/pfisterer/openstack-management-api/internal/core/model"
 	"github.com/pfisterer/openstack-management-api/internal/core/roles"
 
@@ -190,15 +191,18 @@ func collectGroupTokens(leaves []model.Node) map[string]struct{} {
 // and returns a map of groupToken → Keystone group ID for use in project assignment.
 // Non-fatal: errors for individual groups are logged but do not abort the run.
 //
+// A third result lists the group tokens whose Keystone side was not resolved completely in this pass (a member lookup failed other than by a pre-seeding conflict, or the group's users could not be listed): the group is then missing people who belong in it, which membershipCertain treats as uncertain so that no application credential is pruned on it. That answer is separate from the one for the sweep.
+//
 // It also returns the role provider's answer per group token, the emails in lower case, from the very query that fills the Keystone group: what sweepS3Keys decides by. A token is missing when that answer is unknown: the role provider failed for it or there is none, it answered with an empty member list (a bad sync-source import can empty a group, and a deleted key cannot be restored), or the Keystone group could not be looked up or created, is not ours, or was not created in a dry run.
-func (r *Reconciler) syncGroups(ctx context.Context, activeLeaves []model.Node, res *Counters) (map[string]string, map[string]map[string]struct{}) {
+func (r *Reconciler) syncGroups(ctx context.Context, activeLeaves []model.Node, res *Counters) (map[string]string, map[string]map[string]struct{}, map[string]struct{}) {
 	if r.osClient == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	groupTokens := collectGroupTokens(activeLeaves)
 	groupTokenToOSID := make(map[string]string, len(groupTokens))
 	groupMembers := make(map[string]map[string]struct{}, len(groupTokens))
+	unresolved := make(map[string]struct{})
 
 	for token := range groupTokens {
 		// Groups have no scope parent and carry no tags, so the prefix is what
@@ -239,13 +243,17 @@ func (r *Reconciler) syncGroups(ctx context.Context, activeLeaves []model.Node, 
 
 		// Sync group memberships when a role provider is available.
 		if r.roleProvider != nil {
-			if members, ok := r.syncGroupMembers(ctx, token, osGroupName, groupID, res); ok {
+			members, ok, resolved := r.syncGroupMembers(ctx, token, osGroupName, groupID, res)
+			if ok {
 				groupMembers[token] = members
+			}
+			if !resolved {
+				unresolved[token] = struct{}{}
 			}
 		}
 	}
 
-	return groupTokenToOSID, groupMembers
+	return groupTokenToOSID, groupMembers, unresolved
 }
 
 // syncGroupMembers reconciles the Keystone group's user list against the users
@@ -253,12 +261,12 @@ func (r *Reconciler) syncGroups(ctx context.Context, activeLeaves []model.Node, 
 // Non-fatal: errors for individual users are logged and skipped.
 //
 // It returns the role provider's answer as a set of emails in lower case, and false when that answer is unknown for the sweep: the role provider did not answer, or answered with an empty member list, which is logged once as a warning. The Keystone group is synced to an empty answer all the same (that heals itself with the next import). A known answer counts even when the Keystone side of the sync fails afterwards: it is who is in the group.
-func (r *Reconciler) syncGroupMembers(ctx context.Context, groupToken, groupName, groupID string, res *Counters) (map[string]struct{}, bool) {
+func (r *Reconciler) syncGroupMembers(ctx context.Context, groupToken, groupName, groupID string, res *Counters) (map[string]struct{}, bool, bool) {
 	desiredEmails, err := r.roleProvider.GetGroupUsers(ctx, groupToken)
 	if err != nil {
 		r.log.Warnw("Could not fetch group users from role provider",
 			"group", groupName, "error", err)
-		return nil, false
+		return nil, false, false
 	}
 	known := len(desiredEmails) > 0
 	if !known {
@@ -272,12 +280,13 @@ func (r *Reconciler) syncGroupMembers(ctx context.Context, groupToken, groupName
 
 	// Resolve desired emails to Keystone user IDs, creating accounts as needed.
 	desiredUserIDs := make(map[string]struct{}, len(desiredEmails))
+	resolved := true
 	for _, email := range desiredEmails {
 		if r.cfg.DryRun {
 			r.log.Debugw("Dry run: would ensure group member", "group", groupName, "email", email)
 			continue
 		}
-		user, err := r.osClient.FindOrCreateUser(email)
+		user, err := r.members.FindOrCreateUser(email)
 		if err != nil {
 			var conflict *osclient.PreseedConflict
 			if errors.As(err, &conflict) {
@@ -285,6 +294,7 @@ func (r *Reconciler) syncGroupMembers(ctx context.Context, groupToken, groupName
 					"group", groupName, "email", email, "reason", conflict.Reason)
 				r.recordPreseedConflicts([]osclient.PreseedConflict{*conflict})
 			} else {
+				resolved = false
 				r.log.Warnw("Could not find/create user for group membership",
 					"group", groupName, "email", email, "error", err)
 			}
@@ -295,15 +305,15 @@ func (r *Reconciler) syncGroupMembers(ctx context.Context, groupToken, groupName
 
 	if r.cfg.DryRun {
 		res.GroupsSynced++
-		return members, known
+		return members, known, resolved
 	}
 
 	// Fetch current group members.
-	currentUserIDs, err := r.osClient.ListGroupUsers(groupID)
+	currentUserIDs, err := r.members.ListGroupUsers(groupID)
 	if err != nil {
 		r.log.Warnw("Could not list current group members, skipping sync",
 			"group", groupName, "group_id", groupID, "error", err)
-		return members, known
+		return members, known, false
 	}
 	currentSet := make(map[string]struct{}, len(currentUserIDs))
 	for _, id := range currentUserIDs {
@@ -315,7 +325,7 @@ func (r *Reconciler) syncGroupMembers(ctx context.Context, groupToken, groupName
 		if _, ok := currentSet[id]; ok {
 			continue
 		}
-		if err := r.osClient.AddUserToGroup(groupID, id); err != nil {
+		if err := r.members.AddUserToGroup(groupID, id); err != nil {
 			r.log.Warnw("Failed to add user to group",
 				"group", groupName, "user_id", id, "error", err)
 		} else {
@@ -323,10 +333,10 @@ func (r *Reconciler) syncGroupMembers(ctx context.Context, groupToken, groupName
 		}
 	}
 
-	r.removeStaleGroupMembers(r.osClient, groupID, groupName, currentSet, desiredUserIDs)
+	r.removeStaleGroupMembers(r.members, groupID, groupName, currentSet, desiredUserIDs)
 
 	res.GroupsSynced++
-	return members, known
+	return members, known, resolved
 }
 
 // syncGroupAssignments reconciles the Keystone group role assignments for a
@@ -430,6 +440,14 @@ func (r *Reconciler) syncGroupAssignments(leaf model.Node, osProjectID string, g
 // groupMemberRemover is the part of the OpenStack client that removeStaleGroupMembers needs.
 type groupMemberRemover interface {
 	RemoveUserFromGroup(groupID, userID string) error
+}
+
+// memberClient is the part of the OpenStack client that syncGroupMembers needs. Tests substitute a fake.
+type memberClient interface {
+	groupMemberRemover
+	FindOrCreateUser(email string) (*users.User, error)
+	ListGroupUsers(groupID string) ([]string, error)
+	AddUserToGroup(groupID, userID string) error
 }
 
 // removeStaleGroupMembers removes the users from a group that are no longer wanted in it. Robot twins are not in the wanted set by design: mirrorTwins owns their membership, so they are skipped. If the twins could not be listed this pass, nobody is removed, because a twin cannot be told from a stranger.

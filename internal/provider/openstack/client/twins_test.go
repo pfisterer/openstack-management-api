@@ -75,6 +75,7 @@ type twinStub struct {
 	patches     []map[string]any
 	assignQuery []string // raw query of every role assignment listing
 	conflict    bool     // the first POST /users answers 409 after creating the user behind the scenes
+	patchFail   bool     // PATCH /users/{id} answers 403
 	ops         []string
 	server      *httptest.Server
 }
@@ -135,6 +136,10 @@ func newTwinStub(t *testing.T) *twinStub {
 					return
 				}
 				if r.Method == http.MethodPatch {
+					if s.patchFail {
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
 					var body struct {
 						User map[string]any `json:"user"`
 					}
@@ -509,6 +514,63 @@ func TestMirrorTwin_EnablesTheTwinOfAnEnabledPerson(t *testing.T) {
 	res, err := s.client().MirrorTwin(&users.User{ID: "u-p", Enabled: true}, Twin{UserID: "u-t", Enabled: false})
 	if err != nil || !res.EnabledChanged || len(s.patches) != 1 || s.patches[0]["enabled"] != true {
 		t.Fatalf("res = %+v, err = %v, patches = %v", res, err, s.patches)
+	}
+}
+
+// A refused enabled PATCH must not leave the twin of a person who lost the project with the role: groups and roles are synced all the same, and the error is returned at the end.
+func TestMirrorTwin_FailedEnabledPatchStillRemovesRoles(t *testing.T) {
+	s := newTwinStub(t)
+	s.patchFail = true
+	s.managedProj["P"] = true
+	s.groupsOf["u-t"] = []map[string]any{group("g-b", "managed-b")}
+	s.assigns["u-t"] = [][2]string{{"P", "r-member"}}
+	s.users = []map[string]any{{"id": "u-t", "name": "a@b.de:robot", "enabled": true}}
+	res, err := s.client().MirrorTwin(&users.User{ID: "u-p", Enabled: false}, Twin{UserID: "u-t", Enabled: true})
+	if err == nil || !strings.Contains(err.Error(), "enabled") {
+		t.Fatalf("err = %v, want the PATCH error", err)
+	}
+	want := []string{"delgroup g-b u-t", "delrole P u-t r-member"}
+	if got := sortedOps(s); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("ops = %v, want %v", got, want)
+	}
+	if res.RolesRemoved != 1 || res.GroupsRemoved != 1 || res.EnabledChanged {
+		t.Errorf("res = %+v", res)
+	}
+}
+
+// Empty ids would list every assignment of the cloud: nothing is touched.
+func TestMirrorTwin_RefusesEmptyIds(t *testing.T) {
+	for name, c := range map[string]struct {
+		person *users.User
+		twin   Twin
+	}{
+		"nil person":    {nil, Twin{UserID: "u-t"}},
+		"empty person":  {&users.User{}, Twin{UserID: "u-t"}},
+		"empty twin id": {&users.User{ID: "u-p"}, Twin{}},
+	} {
+		s := newTwinStub(t)
+		s.managedProj["P"] = true
+		s.assigns[""] = [][2]string{{"P", "r-member"}}
+		if _, err := s.client().MirrorTwin(c.person, c.twin); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+		if len(s.ops) != 0 || len(s.patches) != 0 || len(s.assignQuery) != 0 {
+			t.Errorf("%s: touched keystone: ops %v, patches %v, queries %v", name, s.ops, s.patches, s.assignQuery)
+		}
+	}
+	s := newTwinStub(t)
+	c := s.client()
+	if _, err := c.TwinProjectIDs(""); err == nil {
+		t.Error("TwinProjectIDs with an empty id: want an error")
+	}
+	if _, err := c.managedGroupIDs(""); err == nil {
+		t.Error("managedGroupIDs with an empty id: want an error")
+	}
+	if _, err := c.directTwinRoles("", nil, nil); err == nil {
+		t.Error("directTwinRoles with an empty id: want an error")
+	}
+	if len(s.assignQuery) != 0 {
+		t.Errorf("queries %v", s.assignQuery)
 	}
 }
 

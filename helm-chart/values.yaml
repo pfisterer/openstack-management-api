@@ -71,6 +71,7 @@ openstackManagementApi:
     implicitTenants: false
 
   # Robot twin per person and OpenStack credentials (application credentials, with a clouds.yaml for OpenTofu and the OpenStack CLI). enabled switches on the twins (<email>:robot, with the person's member and reader roles on the managed projects), the routes /v1/openstack-credentials and the entry openstackCredentials in /v1/config; needs reconciler.enabled. passwordKey (at least 32 bytes, e.g. openssl rand -hex 32) derives the twins' passwords; it goes into the Secret (key openstack-twin-password-key; with existingSecret it has to be there when enabled is true); the service does not start with enabled and no or a short key.
+  # Switching off: before setting twins.enabled to false, delete all twins, that is every user named <email>:robot whose extra carries twin_of (Keystone deletes their application credentials with them). Once off, the reconciler no longer governs the twins: they keep their direct member and reader roles and their credentials keep working, even after the person has left a project, been disabled or deleted. With the openstack CLI: list the users of each domain with openstack user list --domain <domain> --long, pick those whose name ends in :robot and whose extra shows twin_of, and delete them with openstack user delete.
   twins:
     enabled: false
     passwordKey: ""

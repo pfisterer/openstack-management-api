@@ -220,7 +220,7 @@ func TestSyncGroupMembers_ReportsTheRoleProvidersAnswer(t *testing.T) {
 	r.roleProvider = groupUsers{users: map[string][]string{"group:g1": {"A@X.de", " b@x.de "}}}
 	var res Counters
 
-	got, ok := r.syncGroupMembers(context.Background(), "group:g1", "managed-g1", "gid-1", &res)
+	got, ok, _ := r.syncGroupMembers(context.Background(), "group:g1", "managed-g1", "gid-1", &res)
 	if !ok || len(got) != 2 {
 		t.Fatalf("members %v (%v), want a@x.de and b@x.de", got, ok)
 	}
@@ -229,7 +229,7 @@ func TestSyncGroupMembers_ReportsTheRoleProvidersAnswer(t *testing.T) {
 			t.Errorf("%s missing from %v", e, got)
 		}
 	}
-	if got, ok := r.syncGroupMembers(context.Background(), "group:g2", "managed-g2", "gid-2", &res); ok || got != nil {
+	if got, ok, _ := r.syncGroupMembers(context.Background(), "group:g2", "managed-g2", "gid-2", &res); ok || got != nil {
 		t.Errorf("failed role provider: members %v (%v), want unknown", got, ok)
 	}
 }
@@ -242,7 +242,7 @@ func TestSyncGroupMembers_EmptyAnswerIsUnknownForTheSweep(t *testing.T) {
 
 	groupMembers := map[string]map[string]struct{}{}
 	for _, token := range []string{"group:g1", "group:g2"} {
-		if got, ok := r.syncGroupMembers(context.Background(), token, "managed-"+token, "gid", &res); ok {
+		if got, ok, _ := r.syncGroupMembers(context.Background(), token, "managed-"+token, "gid", &res); ok {
 			groupMembers[token] = got
 		}
 	}

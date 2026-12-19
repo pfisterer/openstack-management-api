@@ -37,7 +37,10 @@ type twinSession struct {
 	identity *gophercloud.ServiceClient
 }
 
-// newProviderClient builds a provider client for the auth URL with the transport every sign-in of this service uses, optionally without TLS verification.
+// providerHTTPTimeout bounds every request of the sign-ins built by newProviderClient (twin sessions, the project-scoped sign-in and the first login), so that a hanging Keystone cannot block the caller, in particular not while it holds scopeMu.
+const providerHTTPTimeout = 30 * time.Second
+
+// newProviderClient builds a provider client for the auth URL with the transport every sign-in of this service uses, optionally without TLS verification, and with providerHTTPTimeout.
 func newProviderClient(authURL string, insecure bool) (*gophercloud.ProviderClient, error) {
 	provider, err := openstack.NewClient(authURL)
 	if err != nil {
@@ -47,7 +50,7 @@ func newProviderClient(authURL string, insecure bool) (*gophercloud.ProviderClie
 	if insecure {
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
-	provider.HTTPClient = http.Client{Transport: transport}
+	provider.HTTPClient = http.Client{Transport: transport, Timeout: providerHTTPTimeout}
 	return provider, nil
 }
 

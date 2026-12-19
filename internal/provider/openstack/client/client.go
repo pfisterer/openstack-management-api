@@ -2,10 +2,8 @@ package osclient
 
 import (
 	"cmp"
-	"crypto/tls"
 	"errors"
 	"fmt"
-	"net/http"
 	"sync"
 	"sync/atomic"
 
@@ -199,15 +197,10 @@ func (c *OpenStackClient) ensureProjectScopeLocked(projectID string) error {
 		AllowReauth:      true,
 		Scope:            &gophercloud.AuthScope{ProjectID: projectID},
 	}
-	provider, err := openstack.NewClient(c.authURL)
+	provider, err := newProviderClient(c.authURL, c.insecure)
 	if err != nil {
 		return fmt.Errorf("project-scoped provider: %w", err)
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if c.insecure {
-		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	}
-	provider.HTTPClient = http.Client{Transport: transport}
 	if err := openstack.Authenticate(provider, authOpts); err != nil {
 		return fmt.Errorf("project-scoped authentication: %w", err)
 	}

@@ -227,3 +227,13 @@ func TestAppCredentials_UseTheProjectScopedIdentity(t *testing.T) {
 		t.Errorf("domain-scoped client asked: %v", asked)
 	}
 }
+
+func TestNewProviderClientHasATimeout(t *testing.T) {
+	p, err := newProviderClient("http://keystone.invalid:5000/v3", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.HTTPClient.Timeout != providerHTTPTimeout || providerHTTPTimeout <= 0 {
+		t.Errorf("timeout = %v", p.HTTPClient.Timeout)
+	}
+}

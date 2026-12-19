@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -148,17 +149,22 @@ func (c *OpenStackClient) DeleteTwin(twin Twin) error {
 	return nil
 }
 
-// MirrorTwin makes the twin hold what its person holds, within the twin's limits: it is in the same managed groups, and has the same member and reader roles directly on the same managed projects. Anything else the person has (groups of others, other roles, projects this service does not manage) is not copied, and anything of that kind the twin has is left alone. Roles the person holds through a group reach the twin through the group. The twin is also enabled exactly when its person is, so a disabled person's credentials stop working.
+// MirrorTwin makes the twin hold what its person holds, within the twin's limits: it is in the same managed groups, and has the same member and reader roles directly on the same managed projects. Anything else the person has (groups of others, other roles, projects this service does not manage) is not copied, and anything of that kind the twin has is left alone. Roles the person holds through a group reach the twin through the group. The twin is also enabled exactly when its person is, so a disabled person's credentials stop working. A failing enabled update does not stop the group and role sync, so that a person who lost a project loses the twin's role there all the same: the error is recorded, the rest is done and the error is returned at the end with the result filled as far as it got. It refuses a missing person and empty ids before touching anything, because a listing by an empty user id would return the assignments of the whole cloud.
 func (c *OpenStackClient) MirrorTwin(person *users.User, twin Twin) (MirrorResult, error) {
 	var res MirrorResult
+	if person == nil || person.ID == "" || twin.UserID == "" {
+		return res, errors.New("mirror twin: the person and the twin need an id")
+	}
 	personUserID := person.ID
 
+	var enabledErr error
 	if twin.Enabled != person.Enabled {
 		enabled := person.Enabled
 		if _, err := users.Update(c.Identity, twin.UserID, users.UpdateOpts{Enabled: &enabled}).Extract(); err != nil {
-			return res, fmt.Errorf("set enabled=%t on twin %s: %w", enabled, twin.UserID, err)
+			enabledErr = fmt.Errorf("set enabled=%t on twin %s: %w", enabled, twin.UserID, err)
+		} else {
+			res.EnabledChanged = true
 		}
-		res.EnabledChanged = true
 	}
 
 	want, err := c.managedGroupIDs(personUserID)
@@ -226,11 +232,14 @@ func (c *OpenStackClient) MirrorTwin(person *users.User, twin Twin) (MirrorResul
 			res.RolesRemoved++
 		}
 	}
-	return res, nil
+	return res, enabledErr
 }
 
 // managedGroupIDs returns the managed groups the user is a member of.
 func (c *OpenStackClient) managedGroupIDs(userID string) (map[string]bool, error) {
+	if userID == "" {
+		return nil, errors.New("list groups: empty user id")
+	}
 	all, err := CollectIterator(NewPagerIterator(
 		func() pagination.Pager { return users.ListGroups(c.Identity, userID) },
 		groups.ExtractGroups,
@@ -249,6 +258,9 @@ func (c *OpenStackClient) managedGroupIDs(userID string) (map[string]bool, error
 
 // directTwinRoles returns the member and reader roles the user holds directly on managed projects, as {project id, role id}.
 func (c *OpenStackClient) directTwinRoles(userID string, managed, roleIDs map[string]bool) (map[[2]string]bool, error) {
+	if userID == "" {
+		return nil, errors.New("list role assignments: empty user id")
+	}
 	iter := NewPagerIterator(
 		func() pagination.Pager {
 			return roles.ListAssignments(c.Identity, roles.ListAssignmentsOpts{UserID: userID})
@@ -272,6 +284,9 @@ func (c *OpenStackClient) directTwinRoles(userID string, managed, roleIDs map[st
 
 // TwinProjectIDs returns the projects on which the user holds at least one effective role assignment, any role: group memberships and implied roles count, domain-scoped assignments do not. It lists through the domain-scoped client, so Keystone only returns projects of that token's domain, which is where every managed project lives.
 func (c *OpenStackClient) TwinProjectIDs(userID string) (map[string]bool, error) {
+	if userID == "" {
+		return nil, errors.New("list role assignments: empty user id")
+	}
 	iter := NewPagerIterator(
 		func() pagination.Pager {
 			return roles.ListAssignments(c.Identity, roles.ListAssignmentsOpts{UserID: userID, Effective: gophercloud.Enabled})

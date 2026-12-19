@@ -105,8 +105,8 @@ func (r *Reconciler) pruneTwinCredentials(twin osclient.Twin, res *Counters) {
 	}
 }
 
-// membershipCertain reports whether every group token the active leaves reference has a known answer in this pass's groupMembers (from syncGroups), the same condition under which sweepS3Keys takes keys back. Without group tokens it is true; with tokens but no role provider it is false.
-func (r *Reconciler) membershipCertain(activeLeaves []model.Node, groupMembers map[string]map[string]struct{}) bool {
+// membershipCertain reports whether every group token the active leaves reference has a known answer in this pass's groupMembers (from syncGroups), the same condition under which sweepS3Keys takes keys back, and none of them is in unresolved (a member lookup or the listing of the Keystone group failed, so the Keystone group may lack people who belong in it). Without group tokens it is true; with tokens but no role provider it is false.
+func (r *Reconciler) membershipCertain(activeLeaves []model.Node, groupMembers map[string]map[string]struct{}, unresolved map[string]struct{}) bool {
 	tokens := collectGroupTokens(activeLeaves)
 	if len(tokens) == 0 {
 		return true
@@ -116,6 +116,9 @@ func (r *Reconciler) membershipCertain(activeLeaves []model.Node, groupMembers m
 	}
 	for token := range tokens {
 		if _, ok := groupMembers[token]; !ok {
+			return false
+		}
+		if _, bad := unresolved[token]; bad {
 			return false
 		}
 	}

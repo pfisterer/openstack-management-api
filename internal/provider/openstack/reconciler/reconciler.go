@@ -207,7 +207,9 @@ type Reconciler struct {
 	// ec2 is osClient's part for S3 keys, used by sweepS3Keys; nil without OpenStack. Tests substitute a fake.
 	ec2 osclient.EC2Credentials
 	// twins is osClient's part for robot twins; nil without OpenStack. Tests substitute a fake. twinList and twinIDs are the twins loaded at the start of the pass, twinsUnknown says the listing failed (see loadTwins).
-	twins        twinClient
+	twins twinClient
+	// members is osClient's part for group members, used by syncGroupMembers; nil without OpenStack. Tests substitute a fake.
+	members      memberClient
 	twinList     map[string]osclient.Twin
 	twinIDs      map[string]struct{}
 	twinsUnknown bool
@@ -271,6 +273,7 @@ func New(
 	if osClient != nil {
 		r.ec2 = osClient
 		r.twins = osClient
+		r.members = osClient
 		// Twin and application-credential requests may need the project-scoped identity client before the first pass has built it.
 		osClient.SetProjectScopeResolver(r.scopeParentForClient)
 	}
@@ -478,7 +481,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Counters, error) {
 	// assigning groups to projects.
 	// groupMembers is the role provider's answer per group token from the same sync, for taking S3 keys back in Phase 4; a group it has no answer for is missing.
 	r.loadTwins()
-	groupTokenToOSID, groupMembers := r.syncGroups(ctx, activeLeaves, &res)
+	groupTokenToOSID, groupMembers, unresolvedGroups := r.syncGroups(ctx, activeLeaves, &res)
 
 	// What uses each availability, for all projects in one read; nil when it
 	// could not be read.
@@ -552,7 +555,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Counters, error) {
 	}
 
 	// ── Phase 4.2: robot twins follow their persons ──────────────────────────
-	r.mirrorTwins(&res, r.membershipCertain(activeLeaves, groupMembers))
+	r.mirrorTwins(&res, r.membershipCertain(activeLeaves, groupMembers, unresolvedGroups))
 
 	// ── Phase 4.5: S3 keys of released and archived projects ─────────────────
 	//

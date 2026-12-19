@@ -408,17 +408,17 @@ func TestMembershipCertain(t *testing.T) {
 	}
 	known := map[string]map[string]struct{}{"group:a": {}}
 	r := twinReconciler(Config{Twins: true}, twoTwins())
-	if !r.membershipCertain([]model.Node{leaf("x@y.de")}, nil) {
+	if !r.membershipCertain([]model.Node{leaf("x@y.de")}, nil, nil) {
 		t.Error("no group tokens: certain")
 	}
-	if r.membershipCertain([]model.Node{leaf("group:a")}, known) {
+	if r.membershipCertain([]model.Node{leaf("group:a")}, known, nil) {
 		t.Error("group tokens without a role provider: uncertain")
 	}
 	r.roleProvider = groupUsers{}
-	if !r.membershipCertain([]model.Node{leaf("group:a")}, known) {
+	if !r.membershipCertain([]model.Node{leaf("group:a")}, known, nil) {
 		t.Error("all answers known: certain")
 	}
-	if r.membershipCertain([]model.Node{leaf("group:a", "group:b")}, known) {
+	if r.membershipCertain([]model.Node{leaf("group:a", "group:b")}, known, nil) {
 		t.Error("answer for group:b missing: uncertain")
 	}
 }

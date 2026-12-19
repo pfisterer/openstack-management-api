@@ -86,7 +86,7 @@ func (c *OpenStackClient) EnsureTwin(person *users.User, email, password string)
 		return Twin{}, fmt.Errorf("look up twin %q: %w", name, err)
 	}
 	if existing != nil {
-		return newTwin(existing), nil
+		return verifiedTwin(existing, email)
 	}
 	created, err := users.Create(c.Identity, users.CreateOpts{
 		Name:        name,
@@ -106,13 +106,21 @@ func (c *OpenStackClient) EnsureTwin(person *users.User, email, password string)
 		if findErr != nil || existing == nil {
 			return Twin{}, fmt.Errorf("create twin %q: conflict, but not found afterwards: %v", name, findErr)
 		}
-		return newTwin(existing), nil
+		return verifiedTwin(existing, email)
 	}
 	if err != nil {
 		return Twin{}, fmt.Errorf("create twin %q: %w", name, err)
 	}
 	c.log.Infow("Created robot twin", "name", name, "id", created.ID)
 	return newTwin(created), nil
+}
+
+// verifiedTwin accepts a user found under the twin's name only if it really is the twin of this e-mail address: a squatter of that name (no twin_of, or one of another person) must never receive the person's groups, roles or a password.
+func verifiedTwin(u *users.User, email string) (Twin, error) {
+	if !IsTwin(u) || newTwin(u).Email != strings.ToLower(strings.TrimSpace(email)) {
+		return Twin{}, fmt.Errorf("user %q (%s) has the name of a robot twin but is none for %q: refusing to use it", u.Name, u.ID, email)
+	}
+	return newTwin(u), nil
 }
 
 // SetTwinPassword sets the password of a twin.

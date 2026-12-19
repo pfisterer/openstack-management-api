@@ -243,6 +243,22 @@ func TestEnsureTwin_ConflictFindsTheOtherOne(t *testing.T) {
 	}
 }
 
+func TestEnsureTwin_RefusesASquatterOfTheName(t *testing.T) {
+	for _, conflict := range []bool{false, true} {
+		s := newTwinStub(t)
+		s.users = []map[string]any{{"id": "u-sq", "name": "a@b.de:robot", "domain_id": "dom-1", "description": "foreign"}}
+		s.conflict = conflict
+		if _, err := s.client().EnsureTwin(&users.User{ID: "u-p", DomainID: "dom-1"}, "a@b.de", "pw"); err == nil {
+			t.Errorf("conflict=%v: want an error for a user without twin_of", conflict)
+		}
+	}
+	s := newTwinStub(t)
+	s.users = []map[string]any{{"id": "u-o", "name": "a@b.de:robot", "domain_id": "dom-1", "twin_of": "other@b.de"}}
+	if _, err := s.client().EnsureTwin(&users.User{ID: "u-p", DomainID: "dom-1"}, "a@b.de", "pw"); err == nil {
+		t.Error("want an error for a twin of another person")
+	}
+}
+
 func TestListTwins(t *testing.T) {
 	s := newTwinStub(t)
 	s.users = []map[string]any{

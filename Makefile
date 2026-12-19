@@ -21,7 +21,7 @@ DOCKER_PLATFORMS ?= linux/amd64,linux/arm64
 
 .DEFAULT_GOAL := all
 
-.PHONY: client-go publish all image build clean doc convert client bundle npm-package npm-pack npm-publish check swag run help install-npm docker docker-login docker-build multi-arch-build dev helm-update test bump version-check
+.PHONY: client-go publish publish-tag-check all image build clean doc convert client bundle npm-package npm-pack npm-publish check swag run help install-npm docker docker-login docker-build multi-arch-build dev helm-update test bump version-check
 
 all: test bundle build
 
@@ -278,15 +278,28 @@ help:
 	@echo "  update-deps             → Update Go and npm dependencies"
 	@echo "  helm-update             → Update Helm chart"
 
-# make publish — release from this machine instead of waiting for CI, for test and stable versions alike: runs the checks, builds the image for the cluster (linux/amd64; the build stage runs natively and cross-compiles, see the Dockerfile), pushes it and the Helm chart to GHCR, and only then pushes the commits. CI then finds the version published and just verifies that it builds; tags and GitHub releases of stable versions stay with CI. Refuses a dirty tree and a version that is already published, so what is in the registry is always exactly one commit. Needs `docker login ghcr.io` and `helm registry login ghcr.io` with a token that may write packages.
-publish: version-check test client-go
+# Remote the client-go tag is pushed to (the branch itself goes to its upstream with a plain git push).
+GIT_REMOTE ?= origin
+
+# make publish — release from this machine instead of waiting for CI, for test and stable versions alike: runs the checks, builds the image for the cluster (linux/amd64; the build stage runs natively and cross-compiles, see the Dockerfile), pushes it and the Helm chart to GHCR, and only then pushes the commits. CI then finds the version published and just verifies that it builds; tags and GitHub releases of stable versions stay with CI. Refuses a dirty tree and a version that is already published, so what is in the registry is always exactly one commit. The Go client is tagged client-go/v<VERSION> only here (a release made by CI gets no such tag): publish-tag-check refuses, before anything is generated, built or pushed, a tag that already exists (locally or on $(GIT_REMOTE)) on another commit, and the tag is created and pushed to $(GIT_REMOTE) before the image and the chart, so an unreachable or misnamed remote stops the release before the registry has anything; a tag already on HEAD (a rerun after a failed registry push) is reused. Needs `docker login ghcr.io` and `helm registry login ghcr.io` with a token that may write packages.
+publish: publish-tag-check version-check test client-go
 	@test -z "$$(git status --porcelain)" || { echo "✗ uncommitted changes — commit first"; exit 1; }
-	@set -e; V=$$(tr -d '\n' < VERSION); I=ghcr.io/pfisterer/openstack-management-api; \
+	@set -e; V=$$(tr -d '\n' < VERSION); I=ghcr.io/pfisterer/openstack-management-api; T="client-go/v$$V"; \
 	if docker buildx imagetools inspect "$$I:$$V" >/dev/null 2>&1; then echo "✗ $$I:$$V is already published — bump the version first"; exit 1; fi; \
+	git rev-parse -q --verify "refs/tags/$$T" >/dev/null || git tag "$$T"; \
+	git push "$(GIT_REMOTE)" "refs/tags/$$T"; \
 	echo "🏗️  $$I:$$V (linux/amd64)"; \
 	docker buildx build --platform linux/amd64 --tag "$$I:$$V" --tag "$$I:latest" --push .; \
 	rm -rf tmp/chart && mkdir -p tmp/chart && helm package helm-chart/ --destination tmp/chart >/dev/null; \
 	helm push tmp/chart/*.tgz oci://ghcr.io/pfisterer/charts; \
-	git tag "client-go/v$$V"; \
-	git push; git push origin "client-go/v$$V"; \
-	echo "✅ $$I:$$V and its chart are published, commits pushed — CI only verifies"
+	git push; \
+	echo "✅ $$I:$$V, its chart and $$T are published, commits pushed — CI only verifies"
+
+# publish-tag-check fails when client-go/v<VERSION> already exists, locally or on $(GIT_REMOTE), on a commit other than HEAD; it also fails when $(GIT_REMOTE) cannot be reached. A tag on HEAD itself is fine (rerun of a release that failed after tagging).
+publish-tag-check:
+	@set -e; V=$$(tr -d '\n' < VERSION); T="client-go/v$$V"; H=$$(git rev-parse HEAD); \
+	L=$$(git rev-parse -q --verify "refs/tags/$$T^{commit}" || true); \
+	if [ -n "$$L" ] && [ "$$L" != "$$H" ]; then echo "✗ tag $$T already exists on another commit — bump the version first"; exit 1; fi; \
+	R=$$(git ls-remote --tags "$(GIT_REMOTE)" "refs/tags/$$T"); R=$$(echo "$$R" | cut -f1); \
+	if [ -n "$$R" ] && [ "$$R" != "$$H" ]; then echo "✗ tag $$T already exists on $(GIT_REMOTE) on another commit — bump the version first"; exit 1; fi; \
+	echo "✅ $$T is free (or already on HEAD)"

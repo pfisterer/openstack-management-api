@@ -91,3 +91,11 @@ func (r *Reconciler) ensureScopeParent() (string, error) {
 	r.scopeParentSeen.Store(&id)
 	return id, nil
 }
+
+// scopeParentForClient is the client's scope resolver (SetProjectScopeResolver): the project its project-scoped identity client signs in to when a twin or application-credential request needs it before the first pass has built it. The scope parent a pass has seen, else resolved as a pass would (by id, by name, created on demand), without touching the pass's own cache, since requests run on other goroutines.
+func (r *Reconciler) scopeParentForClient() (string, error) {
+	if p := r.scopeParentSeen.Load(); p != nil && *p != "" {
+		return *p, nil
+	}
+	return resolveScopeParent(r.osClient, r.cfg, r.log)
+}

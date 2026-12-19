@@ -3,8 +3,10 @@ package osclient
 import (
 	"cmp"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"sync/atomic"
 
 	"github.com/gophercloud/gophercloud"
@@ -72,6 +74,10 @@ type OpenStackClient struct {
 	authURL       string
 	insecure      bool
 	projectScoped atomic.Pointer[projectScopedServices]
+	// scopeMu serialises building the project-scoped provider, so that the reconciler and the first requests that need it sign in once.
+	scopeMu sync.Mutex
+	// scopeResolver names the project to scope to (the scope parent) when a twin or application-credential call needs the project-scoped identity client before the reconciler has built it. Set once at construction (SetProjectScopeResolver).
+	scopeResolver func() (string, error)
 }
 
 // projectScopedServices are the service clients backed by the project-scoped
@@ -110,12 +116,48 @@ func (c *OpenStackClient) blockSvc() *gophercloud.ServiceClient {
 	return c.Block
 }
 
-// userLookupSvc is the identity client for users outside the service's own domain: finding them by name, listing them, and their application credentials. It is the project-scoped one where there is one, since Keystone narrows a domain-scoped token's user listing to that domain and refuses it the application credentials of another domain's users (403).
+// userLookupSvc is the client for finding users by name in another domain — the project-scoped one where there is one, since Keystone narrows a domain-scoped token's user listing to that domain. Before the project-scoped one exists it falls back to the primary client; the twin and application-credential calls use foreignUserSvc instead, which does not.
 func (c *OpenStackClient) userLookupSvc() *gophercloud.ServiceClient {
 	if s := c.projectScoped.Load(); s != nil && s.identity != nil {
 		return s.identity
 	}
 	return c.Identity
+}
+
+// SetProjectScopeResolver sets how foreignUserSvc finds the project to sign in to when it needs the project-scoped identity client before the reconciler has built it: the reconciler's scope parent. Call it before the client is shared.
+func (c *OpenStackClient) SetProjectScopeResolver(resolve func() (string, error)) {
+	c.scopeResolver = resolve
+}
+
+// foreignUserSvc is the identity client for the twin and application-credential calls on users outside the service's own domain: listing and finding them, and their application credentials. Keystone narrows a domain-scoped token's user listing to its domain and refuses it the application credentials of other domains' users (403), so with the domain/project split it is the project-scoped client, built here on first need (once, however many requests ask at the same time) instead of waiting for the reconciler's first pass. If it cannot be built, that is the caller's error: the domain-scoped client would answer with an empty list, which reads as "no account" or "no twin". Without the split the primary client serves, as everywhere.
+func (c *OpenStackClient) foreignUserSvc() (*gophercloud.ServiceClient, error) {
+	if s := c.projectScoped.Load(); s != nil && s.identity != nil {
+		return s.identity, nil
+	}
+	if c.projectScopeAuth == nil {
+		return c.Identity, nil
+	}
+	c.scopeMu.Lock()
+	defer c.scopeMu.Unlock()
+	if s := c.projectScoped.Load(); s == nil {
+		if c.scopeResolver == nil {
+			return nil, errors.New("project-scoped identity client not available: no scope parent to sign in to")
+		}
+		projectID, err := c.scopeResolver()
+		if err != nil {
+			return nil, fmt.Errorf("project-scoped identity client: resolve scope parent: %w", err)
+		}
+		if projectID == "" {
+			return nil, errors.New("project-scoped identity client not available: no scope parent configured")
+		}
+		if err := c.ensureProjectScopeLocked(projectID); err != nil {
+			return nil, err
+		}
+	}
+	if s := c.projectScoped.Load(); s != nil && s.identity != nil {
+		return s.identity, nil
+	}
+	return nil, errors.New("project-scoped identity client not available")
 }
 
 // imageSvc is the project-scoped image client where there is one — deleting
@@ -138,6 +180,13 @@ func (c *OpenStackClient) imageSvc() *gophercloud.ServiceClient {
 // project — the scope parent — because the token re-authenticates against it
 // for as long as the process runs.
 func (c *OpenStackClient) EnsureProjectScope(projectID string) error {
+	c.scopeMu.Lock()
+	defer c.scopeMu.Unlock()
+	return c.ensureProjectScopeLocked(projectID)
+}
+
+// ensureProjectScopeLocked is EnsureProjectScope with scopeMu held.
+func (c *OpenStackClient) ensureProjectScopeLocked(projectID string) error {
 	if c.projectScopeAuth == nil || c.projectScoped.Load() != nil || projectID == "" {
 		return nil
 	}

@@ -203,26 +203,35 @@ func plainAddress(s string) bool {
 // findUserInDomain finds a user by name in the given domain; nil when there is
 // none.
 func (c *OpenStackClient) findUserInDomain(userName, domainID string) (*users.User, error) {
+	return findUserIn(c.userLookupSvc(), userName, domainID)
+}
+
+// findUserIn finds a user by name, in the given domain unless it is empty, through svc; nil when there is none.
+func findUserIn(svc *gophercloud.ServiceClient, userName, domainID string) (*users.User, error) {
 	iter := NewPagerIterator(
 		func() pagination.Pager {
-			return users.List(c.userLookupSvc(), users.ListOpts{Name: userName, DomainID: domainID})
+			return users.List(svc, users.ListOpts{Name: userName, DomainID: domainID})
 		},
 		users.ExtractUsers,
 	)
 	return iter.Next()
 }
 
-// FindUserInDomain finds a user by name in the given domain through the client that sees every domain; nil when there is none.
+// FindUserInDomain finds a user by name in the given domain through the client that sees every domain (foreignUserSvc); nil when there is none.
 func (c *OpenStackClient) FindUserInDomain(userName, domainID string) (*users.User, error) {
-	return c.findUserInDomain(userName, domainID)
+	svc, err := c.foreignUserSvc()
+	if err != nil {
+		return nil, err
+	}
+	return findUserIn(svc, userName, domainID)
 }
 
-// FindPerson finds the Keystone account of the person with this e-mail address, wherever it lives: with federated provisioning in the IdP's domain, otherwise in any domain. It goes through the project-scoped identity client where there is one, because Keystone narrows a domain-scoped token's user listing to that domain and the people are not in the service's own. Nil when there is none.
+// FindPerson finds the Keystone account of the person with this e-mail address, wherever it lives: with federated provisioning in the IdP's domain, otherwise in any domain. It goes through foreignUserSvc, the project-scoped identity client, because Keystone narrows a domain-scoped token's user listing to that domain and the people are not in the service's own. Nil when there is none.
 func (c *OpenStackClient) FindPerson(email string) (*users.User, error) {
 	if c.federatedProvisioning && c.federatedDomainID != "" {
-		return c.findUserInDomain(email, c.federatedDomainID)
+		return c.FindUserInDomain(email, c.federatedDomainID)
 	}
-	return c.findUserInDomain(email, "")
+	return c.FindUserInDomain(email, "")
 }
 
 // FindUserByName finds a user by their name

@@ -269,6 +269,8 @@ func New(
 	if osClient != nil {
 		r.ec2 = osClient
 		r.twins = osClient
+		// Twin and application-credential requests may need the project-scoped identity client before the first pass has built it.
+		osClient.SetProjectScopeResolver(r.scopeParentForClient)
 	}
 	return r
 }

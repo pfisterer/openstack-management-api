@@ -62,10 +62,14 @@ func newTwin(u *users.User) Twin {
 	return Twin{UserID: u.ID, Email: strings.ToLower(of), DomainID: u.DomainID}
 }
 
-// ListTwins returns all robot twins by the lower-case e-mail address of their person. It lists through the project-scoped identity client where there is one: twins live in their person's domain, and a domain-scoped token would list only the service's own.
+// ListTwins returns all robot twins by the lower-case e-mail address of their person. It lists through foreignUserSvc, the project-scoped identity client: twins live in their person's domain, and a domain-scoped token would list only the service's own.
 func (c *OpenStackClient) ListTwins() (map[string]Twin, error) {
+	svc, err := c.foreignUserSvc()
+	if err != nil {
+		return nil, err
+	}
 	all, err := CollectIterator(NewPagerIterator(
-		func() pagination.Pager { return users.List(c.userLookupSvc(), nil) },
+		func() pagination.Pager { return users.List(svc, nil) },
 		users.ExtractUsers,
 	))
 	if err != nil {
@@ -84,7 +88,7 @@ func (c *OpenStackClient) ListTwins() (map[string]Twin, error) {
 // EnsureTwin returns the twin of the person, creating it in the person's domain when there is none. An existing twin keeps its password: SetTwinPassword is the way to change it. When two requests create the twin at once, Keystone refuses the second with 409 and that one takes the twin the first made.
 func (c *OpenStackClient) EnsureTwin(person *users.User, email, password string) (Twin, error) {
 	name := TwinName(email)
-	existing, err := c.findUserInDomain(name, person.DomainID)
+	existing, err := c.FindUserInDomain(name, person.DomainID)
 	if err != nil {
 		return Twin{}, fmt.Errorf("look up twin %q: %w", name, err)
 	}
@@ -105,7 +109,7 @@ func (c *OpenStackClient) EnsureTwin(person *users.User, email, password string)
 		},
 	}).Extract()
 	if isConflict(err) {
-		existing, findErr := c.findUserInDomain(name, person.DomainID)
+		existing, findErr := c.FindUserInDomain(name, person.DomainID)
 		if findErr != nil || existing == nil {
 			return Twin{}, fmt.Errorf("create twin %q: conflict, but not found afterwards: %v", name, findErr)
 		}

@@ -163,3 +163,22 @@ func TestResolveScopeParent_LookupErrorPropagates(t *testing.T) {
 		t.Fatalf("expected no create after lookup error, got %d", client.createCalls)
 	}
 }
+
+// The client asks for the scope parent when a twin call needs the project-scoped identity client before the first pass: the one a pass has seen, else the configured one, resolved without touching the pass's own cache.
+func TestScopeParentForClient(t *testing.T) {
+	r := testReconciler(nil, Config{ScopeParentID: "cfg-id"})
+	if id, err := r.scopeParentForClient(); err != nil || id != "cfg-id" {
+		t.Fatalf("before a pass: %q, %v", id, err)
+	}
+	if r.scopeParentID != "" {
+		t.Error("the pass's cache must stay the pass's")
+	}
+	seen := "seen-id"
+	r.scopeParentSeen.Store(&seen)
+	if id, err := r.scopeParentForClient(); err != nil || id != "seen-id" {
+		t.Fatalf("after a pass: %q, %v", id, err)
+	}
+	if id, err := testReconciler(nil, Config{}).scopeParentForClient(); err != nil || id != "" {
+		t.Fatalf("unscoped: %q, %v", id, err)
+	}
+}
